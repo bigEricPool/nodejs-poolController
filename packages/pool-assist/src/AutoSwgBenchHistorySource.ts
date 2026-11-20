@@ -27,11 +27,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //   swgBench:acidAdvice     each run that advised acid, with its dose                       markers                    view pH
 //   swgBench:fc:<variant>   each check's FC projection by a variant that uses the weather   line, future, seg = run    view FC
 //                           (from the last reading, then 3 days ahead on the saved forecast), beside SWG Assist's Projected FC
-// The registry is on the branches with the History panel; this file only describes the shape it expects, and registerBenchHistorySource does
-// nothing where there is no registry.
+// The registry is on the branches with the History panel; the host registers the source there (HostApi history.register) and does nothing where
+// there is no registry.
 
-import { logger } from '../logger/Logger';
-import { sys } from './Equipment';
+import { host, log as logger } from './host';
 // the bench is loaded when the source is first asked, so the pure helpers below can be tested on their own
 const bench = (): any => require('./AutoSwgBench').autoSwgBench;
 import { pathSamples } from './AutoSwgBenchCya';
@@ -80,7 +79,7 @@ export function fcRunPoints(runs: any[], from: number, to: number): BenchHistory
 export const benchHistorySource = {
     id: 'swgBench', name: 'SWG Assist Model Bench',
     kinds(): BenchHistoryKind[] {
-        if (!sys.autoSwg.shareCode || !bench().getSettings().enabled) return [];
+        if (!host().config.autoSwg().shareCode || !bench().getSettings().enabled) return [];
         const fixed: BenchHistoryKind[] = [
             { kind: 'phProjection', name: 'Projected pH', unit: '', group: GROUP, style: 'line', future: true, view: 'pH' },
             { kind: 'phBand', name: 'Acid Recommended to Needed pH', unit: '', group: GROUP, style: 'band', view: 'pH' },
@@ -94,7 +93,7 @@ export const benchHistorySource = {
     },
     series(kinds: string[], from: number, to: number): { [kind: string]: BenchHistoryPoint[] } {
         const out: { [kind: string]: BenchHistoryPoint[] } = {};
-        if (!sys.autoSwg.shareCode) return out;
+        if (!host().config.autoSwg().shareCode) return out;
         const want = (k: string) => kinds.indexOf(k) !== -1;
         const runs = want('phProjection') || want('csiProjection') || want('taPath') || want('acidAdvice') ? bench().chemRuns(from, to) : [];
         if (want('phProjection')) out.phProjection = runPointsOf(runs, 1, from, to);
@@ -110,7 +109,7 @@ export const benchHistorySource = {
         }
         if (want('cyaPath')) {
             const now = Date.now();
-            const cfg: any = sys.autoSwg;
+            const cfg: any = host().config.autoSwg();
             const p = bench().cyaInputs(cfg.gallons > 0 ? cfg.gallons : 0, now).pathAt(now);
             const step = to - from > 60 * DAY_MS ? 24 : 6;
             out.cyaPath = pathSamples(p, from, Math.min(to, now + 7 * DAY_MS), step).map(x => ({ t: x[0], v: x[1] }));
@@ -119,14 +118,8 @@ export const benchHistorySource = {
     }
 };
 
-// Registers the source with the History panel's registry where this build has one (the branches with controller/History.ts); elsewhere nothing.
-let registered = false;
+// Registers the source with the History panel's registry through the host (which unregisters it when the plugin stops).
 export function registerBenchHistorySource() {
-    if (registered) return;
-    registered = true;
-    let history: any;
-    try { history = require('./History'); }
-    catch (err) { return; }
-    try { if (history && history.historyRegistry) history.historyRegistry.register(benchHistorySource); }
+    try { host().history.register(benchHistorySource); }
     catch (err) { logger.warn(`SWG Assist bench: could not register its history: ${err && err.message}`); }
 }

@@ -1,11 +1,11 @@
 // SWG Assist Model Bench, the water balance: the PoolMath reader, CSI, the acid chemistry, the leveling-off pH model and its fit, the projection,
 // the acid advice and the scores (controller/AutoSwgBenchChem.ts). Synthetic pools only, except the figures checked against the user's PoolMath log.
 import { describe, expect, it } from 'vitest';
-import { BenchHour, DAY_MS, HOUR_MS } from '../../controller/AutoSwgBenchModel';
+import { BenchHour, DAY_MS, HOUR_MS } from '../src/AutoSwgBenchModel';
 import {
     acidAdvice, acidDoseFlOz, acidMolPerL, acidTaDrop, bestStrength, ChemContext, ChemData, chemFromEntries, chemSummary, co2BalancePh, csi,
     DEFAULT_CHEM_SETTINGS, fitPh, normalizeChemSettings, PH_VARIANTS, PhClockIndex, phError, phAfterAcid, phPairs, projectPh, scorePhTest, settleAt
-} from '../../controller/AutoSwgBenchChem';
+} from '../src/AutoSwgBenchChem';
 
 const T0 = Date.UTC(2026, 5, 1);
 const day = (d: number) => T0 + d * DAY_MS;

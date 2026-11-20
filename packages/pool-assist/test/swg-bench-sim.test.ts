@@ -7,11 +7,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
-import { BenchHour, BenchVariant, CyaTest, quantile } from '../../controller/AutoSwgBenchModel';
+import { BenchHour, BenchVariant, CyaTest, quantile } from '../src/AutoSwgBenchModel';
 import {
     bandInputFor, buildCalendar, DEFAULT_SIM_SETTINGS, fitModelPlant, liveProjector, modelProjector, outcome, plainProjector, Projector, SimData, SimOutcome,
     simulate, summarizeOutcomes, testsFor, twiceWeeklyTests, weeklyTests
-} from '../../controller/AutoSwgBenchSim';
+} from '../src/AutoSwgBenchSim';
 
 const sfx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'swg-bench-sim-nov4.json'), 'utf8'));
 const gfx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'swg-bench-golden.json'), 'utf8'));

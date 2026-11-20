@@ -1,10 +1,10 @@
 // SWG Assist Model Bench, 2026-11-20: the water balance (rain dilutes, evaporation concentrates, the local water log, spills), the FC dilution in the
 // projections, the saved weather forecast, the stabilizer ramp ended by a test, and the salt rows. Synthetic pools only.
 import { describe, expect, it } from 'vitest';
-import { BenchHour, BenchVariant, DAY_MS, dilutionLoss, fitVariant, HOUR_MS, Interval, intervalDilution, plainRate, projectLoss, syncLiveRows } from '../../controller/AutoSwgBenchModel';
-import { balanceFactor, evaporationInPerHour, hourFactor, meanDepthInches, normalizeWaterEvent, normalizeWaterSettings, waterBalance } from '../../controller/AutoSwgBenchWater';
-import { cyaPath, Dilution, normalizeCyaSettings } from '../../controller/AutoSwgBenchCya';
-import { FORECAST_MAX_AGE_MS, forecastFor, openMeteoUrl, parseOpenMeteo } from '../../controller/AutoSwgBenchForecast';
+import { BenchHour, BenchVariant, DAY_MS, dilutionLoss, fitVariant, HOUR_MS, Interval, intervalDilution, plainRate, projectLoss, syncLiveRows } from '../src/AutoSwgBenchModel';
+import { balanceFactor, evaporationInPerHour, hourFactor, meanDepthInches, normalizeWaterEvent, normalizeWaterSettings, waterBalance } from '../src/AutoSwgBenchWater';
+import { cyaPath, Dilution, normalizeCyaSettings } from '../src/AutoSwgBenchCya';
+import { FORECAST_MAX_AGE_MS, forecastFor, openMeteoUrl, parseOpenMeteo } from '../src/AutoSwgBenchForecast';
 
 const T0 = Date.UTC(2026, 10, 1);
 const day = (d: number) => T0 + d * DAY_MS;
@@ -158,8 +158,8 @@ describe('stabilizer ramp ended by a test', () => {
 
 describe('FC projection lines for the History panel', () => {
     it('traces the model projection hour by hour, and carries the rows ahead with yesterday\'s chlorine', async () => {
-        const { extendRows, plainPath } = await import('../../controller/AutoSwgBenchModel');
-        const { fcRunPoints } = await import('../../controller/AutoSwgBenchHistorySource');
+        const { extendRows, plainPath } = await import('../src/AutoSwgBenchModel');
+        const { fcRunPoints } = await import('../src/AutoSwgBenchHistorySource');
         const r = rows(2, x => { x.gen = 0.05; x.dil = 1; });
         const ext = extendRows(r, day(3));
         expect(ext.length).toBe(r.length + 24);

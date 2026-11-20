@@ -1,7 +1,7 @@
 // SWG Assist Model Bench, the History panel's view of the water balance runs (controller/AutoSwgBenchHistorySource.ts): each run its own line,
 // and the runs that advised acid as markers.
 import { describe, expect, it } from 'vitest';
-import { advicePointsOf, runPointsOf } from '../../controller/AutoSwgBenchHistorySource';
+import { advicePointsOf, runPointsOf } from '../src/AutoSwgBenchHistorySource';
 
 const runs = [
     { run: 1000, points: [[1000, 7.8, 0.1, 70, 90], [2000, 7.9, 0.15, 70, 89.9]] },

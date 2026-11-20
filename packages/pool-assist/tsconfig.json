@@ -1,0 +1,18 @@
+{
+    // Type-checks the plugin. njsPC's files appear only through `import type` (controller/plugins/HostApi.ts and the types it names), which the
+    // bundle leaves out; the build fails if any njsPC code is bundled (build.mjs).
+    "compilerOptions": {
+        "target": "esnext",
+        "module": "commonjs",
+        "moduleResolution": "node",
+        "noImplicitAny": false,
+        "noEmit": true,
+        "skipLibCheck": true,
+        "esModuleInterop": false,
+        // njsPC's own setting: its files import each other from the repo root (controller/...)
+        "baseUrl": "../..",
+        "types": ["node"]
+    },
+    // njsPC's type graph (reached through the type imports) needs its own declarations (types/express-multer.d.ts: Request.file)
+    "include": ["src/**/*.ts", "../../types/**/*.d.ts"]
+}

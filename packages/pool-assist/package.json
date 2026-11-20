@@ -1,0 +1,16 @@
+{
+    "name": "pool-assist",
+    "version": "0.1.0",
+    "private": true,
+    "description": "The SWG Assist Model Bench as an njsPC plugin (upstream-drafts/pool-assist-plugin-design.md)",
+    "license": "AGPL-3.0-only",
+    "scripts": {
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run --config vitest.config.ts",
+        "build": "node build.mjs",
+        "release": "tsc -p tsconfig.json && vitest run --config vitest.config.ts && node build.mjs --tested"
+    },
+    "devDependencies": {
+        "esbuild": "0.25.0"
+    }
+}

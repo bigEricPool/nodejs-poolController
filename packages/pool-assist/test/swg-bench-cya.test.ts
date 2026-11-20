@@ -2,11 +2,11 @@
 // dissolves over days, every test an anchor), the CYA test advice, the model-drift check and its guards, TFP's SWG FC table, and the temperature and rain
 // wash-in variants (controller/AutoSwgBenchCya.ts, controller/AutoSwgBenchModel.ts). Synthetic pools only.
 import { describe, expect, it } from 'vitest';
-import { BenchHour, BenchVariant, cyaFor, DAY_MS, fitVariant, HOUR_MS, Interval } from '../../controller/AutoSwgBenchModel';
+import { BenchHour, BenchVariant, cyaFor, DAY_MS, fitVariant, HOUR_MS, Interval } from '../src/AutoSwgBenchModel';
 import {
     CyaAddition, cyaAdvice, cyaPath, CyaSettings, defaultRainK, Dilution, DriftCheck, modelDrift, normalizeCyaSettings, pathVsTests, polygonArea,
     tfpCyaLossPerMonth, tfpSwgFc
-} from '../../controller/AutoSwgBenchCya';
+} from '../src/AutoSwgBenchCya';
 
 const T0 = Date.UTC(2026, 5, 1);
 const day = (d: number) => T0 + d * DAY_MS;

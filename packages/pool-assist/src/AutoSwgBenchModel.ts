@@ -29,8 +29,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //
 // A miss is the test minus the projection; it equals the projected loss minus the actual loss.
 
-import { ChlorinatorOutputHour } from './ChlorinatorLog';
-import { cellUsageSince, CycleContext } from './ChlorinatorUsage';
+import type { ChlorinatorOutputHour } from '../../../controller/ChlorinatorLog';
+import type { CycleContext } from '../../../controller/ChlorinatorUsage';
+import { host } from './host';
 
 export const HOUR_MS = 3600000;
 export const DAY_MS = 24 * HOUR_MS;
@@ -290,7 +291,7 @@ export function buildHourlyInputs(src: BenchSources, from: number, to: number, g
     }
     for (const [start, lines] of Array.from(linesByHour.entries())) {
         const r = index.get(start + HOUR_MS);
-        const u = cellUsageSince(lines, start, src.cellLbsPerDay, src.cycle, to);
+        const u = host().shared.cellUsageSince(lines, start, src.cellLbsPerDay, src.cycle, to);
         r.gen += poundsToPpm(u.pounds, src.gallons);
         r.genFrom = 'log';
     }
