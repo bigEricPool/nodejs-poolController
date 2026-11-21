@@ -52,9 +52,15 @@ export function versionMeets(have: string, want: string): boolean {
 const ID_RE = /^[a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+){1,4}$/;
 const KINDS: CapabilityKind[] = ['source', 'model', 'evaluator', 'controller', 'output'];
 
+// How long an answer is kept: a model reads its sources many times in one job, and readiness changes only with the setup (a share code, a
+// chlorinator), so an answer up to this old is good enough. Cleared at every provide or withdraw.
+export const STATUS_TTL_MS = 2000;
+
 export class CapabilityRegistry {
     private entries = new Map<string, Entry>();
     private listeners = new Set<() => void>();
+    private cache = new Map<string, { at: number; st: CapabilityStatus }>();
+    constructor(private ttlMs: number = STATUS_TTL_MS) { }
 
     // Registers a capability. The same owner may replace its own; another owner's id is refused (the first one stays). Returns an error or undefined.
     public provide(owner: string, decl: CapabilityDecl): string | undefined {
@@ -81,17 +87,25 @@ export class CapabilityRegistry {
     public get<T = any>(id: string, version: string): T | undefined {
         const e = this.entries.get(id);
         if (!e || !versionMeets(e.decl.version, version)) return undefined;
-        return this.check(id, new Set()).available ? e.decl.impl as T : undefined;
+        return this.cached(id).available ? e.decl.impl as T : undefined;
     }
-    public status(id: string): CapabilityStatus | undefined { return this.entries.has(id) ? this.check(id, new Set()) : undefined; }
+    public status(id: string): CapabilityStatus | undefined { return this.entries.has(id) ? this.cached(id) : undefined; }
     public list(): CapabilityStatus[] {
         const ids = Array.from(this.entries.keys()).sort((a, b) => KINDS.indexOf(a.split('.')[0] as any) - KINDS.indexOf(b.split('.')[0] as any) || a.localeCompare(b));
-        return ids.map(id => this.check(id, new Set()));
+        return ids.map(id => this.cached(id));
     }
     public onChange(fn: () => void): () => void { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
     public owners(): string[] { return Array.from(new Set(Array.from(this.entries.values()).map(e => e.owner))); }
 
-    private changed() { for (const fn of Array.from(this.listeners)) { try { fn(); } catch (err) { /* a listener's problem */ } } }
+    private cached(id: string): CapabilityStatus {
+        const now = Date.now(), c = this.cache.get(id);
+        if (c && now - c.at < this.ttlMs) return c.st;
+        const st = this.check(id, new Set());
+        if (this.ttlMs > 0) this.cache.set(id, { at: now, st: st });
+        return st;
+    }
+    private changed() {
+        this.cache.clear(); for (const fn of Array.from(this.listeners)) { try { fn(); } catch (err) { /* a listener's problem */ } } }
     // Whether a capability is available: its own ready(), then each need (a cycle is a missing need).
     private check(id: string, seen: Set<string>): CapabilityStatus {
         const e = this.entries.get(id) as Entry;

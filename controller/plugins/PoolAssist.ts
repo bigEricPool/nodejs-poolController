@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //   POST /app/plugins/pool-assist/reload?use=incoming|prev|current[&force=1]   needs header x-plugin-token (config.json plugins.pool-assist.token)
 // Settings in config.json: plugins.pool-assist { enabled (default true when a bundle is there), token }.
 import * as express from 'express';
+import * as fs from 'fs';
 import * as path from 'path';
 import { config } from '../../config/Config';
 import { logger } from '../../logger/Logger';
@@ -105,9 +106,14 @@ export function registerNjsCapabilities(reg: CapabilityRegistry = capabilities) 
     const njs = () => poolAssistNjs();
     const loc = () => { const l = njs().config.location(); return typeof l.latitude === 'number' && typeof l.longitude === 'number'; };
     const chlor = () => typeof firstChlorinatorId() === 'number' ? true : 'no chlorinator is set up';
+    // a share code, or an archive file with something in it (checked without reading it: this runs at every registry query)
     const poolMath = () => {
-        try { return PoolMathArchive.archivedFcReadings().length > 0 || (sys.autoSwg as any).shareCode ? true : 'no PoolMath share code and no archived tests'; }
-        catch (err) { return 'the PoolMath archive could not be read'; }
+        try {
+            if ((sys.autoSwg as any).shareCode) return true;
+            const f = path.join(process.cwd(), 'data', 'poolMathArchive.json');
+            return fs.existsSync(f) && fs.statSync(f).size > 20 ? true : 'no PoolMath share code and no archived tests';
+        }
+        catch (err) { return 'the PoolMath archive could not be checked'; }
     };
     const add = (d: any) => { const err = reg.provide(NJSPC_OWNER, d); if (err) logger.warn(`Capabilities: ${err}`); };
     add({
@@ -115,6 +121,7 @@ export function registerNjsCapabilities(reg: CapabilityRegistry = capabilities) 
         impl: {
             entries: () => njs().data.poolMathEntries(), fcReadings: () => njs().data.fcReadings(), cyaReadings: () => njs().data.cyaReadings(),
             stabilizerAdditions: (g?: number) => njs().data.stabilizerAdditions(g), saltAdditions: () => njs().data.saltAdditions(),
+            saltAdditionPpm: (p: number, g: number) => njs().data.saltAdditionPpm(p, g),
             chlorineAdditions: () => njs().data.chlorineAdditions(), swgEvents: () => njs().data.swgEvents()
         }
     });
@@ -128,12 +135,13 @@ export function registerNjsCapabilities(reg: CapabilityRegistry = capabilities) 
     add({
         id: 'source.chlorinator.log', kind: 'source', version: '1.0', label: 'The chlorinator\'s output and power log', ready: chlor,
         impl: {
+            firstId: () => firstChlorinatorId(),
             outputHours: (days: number, now: number, id: number, firstId?: number) => njs().data.chlorinatorOutputHours(days, now, id, firstId),
             powerEvents: (days: number, now: number, id: number) => njs().data.chlorinatorPowerEvents(days, now, id)
         }
     });
     add({ id: 'source.salt.daily', kind: 'source', version: '1.0', label: 'The cell\'s salt reading, daily', ready: chlor, impl: { daily: (days: number) => njs().data.saltDaily(days) } });
-    add({ id: 'source.swg.history', kind: 'source', version: '1.0', label: 'SWG Assist\'s decisions', impl: { records: () => njs().data.swgHistory() } });
+    add({ id: 'source.swg.history', kind: 'source', version: '1.0', label: 'SWG Assist\'s decisions', impl: { records: () => njs().data.swgHistory(), toLocal: (r: any[]) => njs().data.toLocalSwgEntries(r) } });
     add({
         id: 'model.fc.swgAssist', kind: 'model', version: '1.0', label: 'SWG Assist\'s built-in FC projection',
         needs: [{ id: 'source.poolmath.log', version: '1.0' }, { id: 'source.chlorinator.log', version: '1.0', optional: true }],

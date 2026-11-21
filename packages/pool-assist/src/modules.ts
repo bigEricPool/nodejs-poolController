@@ -14,20 +14,19 @@
 import type { CapabilityDecl, CapabilityStatus } from '../../../controller/plugins/HostApi';
 import { host } from './host';
 import { autoSwgBench } from './AutoSwgBench';
-import { benchForecastLog } from './AutoSwgBenchForecast';
-import { waterLog } from './AutoSwgBenchWater';
+import { FORECAST_IMPL, WATER_LOG_IMPL } from './sources';
 
 const need = (id: string, optional?: boolean) => ({ id: id, version: '1.0', optional: optional });
 
 export const MODULES: CapabilityDecl[] = [
     {
         id: 'source.waterLog', kind: 'source', version: '1.0', label: 'Water added and removed (the local log)',
-        impl: { list: () => waterLog.list() }
+        impl: WATER_LOG_IMPL
     },
     {
         id: 'source.weather.forecast', kind: 'source', version: '1.0', label: 'The weather forecast (Open-Meteo, saved at each check)',
         needs: [need('source.location')],
-        impl: { at: (asOf: number) => benchForecastLog.at(asOf), status: () => benchForecastLog.status() }
+        impl: FORECAST_IMPL
     },
     {
         id: 'model.fc.bench', kind: 'model', version: '1.0', label: 'The bench\'s FC loss models',

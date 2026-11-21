@@ -21,7 +21,7 @@ describe('capability versions', () => {
 
 describe('the capability registry', () => {
     it('a model is available only when its required sources are, and says why not', () => {
-        const r = new CapabilityRegistry();
+        const r = new CapabilityRegistry(0);
         let share = false;
         r.provide('njsPC', { id: 'source.poolmath.log', kind: 'source', version: '1.0', ready: () => share ? true : 'no share code', impl: { n: () => 3 } });
         r.provide('p', { id: 'model.fc.x', kind: 'model', version: '1.0', needs: [{ id: 'source.poolmath.log', version: '1.0' }, { id: 'source.weather.hours', version: '1.0', optional: true }], impl: { a: 1 } });
@@ -38,7 +38,7 @@ describe('the capability registry', () => {
         expect(r.get('model.fc.x', '1.1')).toBeUndefined();
     });
     it('a need on a too old version, a cycle and a throwing readiness check are not met', () => {
-        const r = new CapabilityRegistry();
+        const r = new CapabilityRegistry(0);
         r.provide('a', { id: 'source.s', kind: 'source', version: '1.0', impl: {} });
         r.provide('a', { id: 'model.m', kind: 'model', version: '1.0', needs: [{ id: 'source.s', version: '1.2' }], impl: {} });
         expect(r.status('model.m')!.reason).toBe('needs source.s: a provides 1.0, 1.2 needed');
@@ -49,7 +49,7 @@ describe('the capability registry', () => {
         expect(r.status('source.bad')!.reason).toMatch(/readiness check failed: x/);
     });
     it('one owner per id; bad declarations are refused; withdraw takes an owner\'s back and tells listeners', () => {
-        const r = new CapabilityRegistry();
+        const r = new CapabilityRegistry(0);
         let changes = 0;
         r.onChange(() => { changes++; });
         expect(r.provide('a', { id: 'source.s', kind: 'source', version: '1.0', impl: {} })).toBeUndefined();
@@ -66,11 +66,25 @@ describe('the capability registry', () => {
     });
 });
 
+describe("the registry's answers, kept a moment", () => {
+    it('a readiness change shows after the time to keep it, or at once after a provide', () => {
+        const r = new CapabilityRegistry(60000);
+        let ok = false, calls = 0;
+        r.provide('a', { id: 'source.s', kind: 'source', version: '1.0', ready: () => { calls++; return ok ? true : 'not yet'; }, impl: {} });
+        expect(r.get('source.s', '1.0')).toBeUndefined();
+        ok = true;
+        for (let i = 0; i < 100; i++) expect(r.get('source.s', '1.0')).toBeUndefined();
+        expect(calls).toBe(1);
+        r.provide('a', { id: 'source.t', kind: 'source', version: '1.0', impl: {} });
+        expect(r.get('source.s', '1.0')).toEqual({});
+    });
+});
+
 describe('the registry through the plugin host', () => {
     it('a plugin provides, others call its functions through the guards, and all of it goes when it stops', async () => {
         const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cap-host-'));
         const logs: string[] = [];
-        const registry = new CapabilityRegistry();
+        const registry = new CapabilityRegistry(0);
         registry.provide('njsPC', { id: 'source.poolmath.log', kind: 'source', version: '1.0', impl: { n: () => 3 } });
         const host = new PluginHost({
             name: 'pool-assist', baseDir: path.join(base, 'plugins'), dataDir: path.join(base, 'data'),

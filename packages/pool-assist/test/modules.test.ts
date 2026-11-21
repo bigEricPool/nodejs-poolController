@@ -4,12 +4,13 @@ import { describe, expect, it } from 'vitest';
 import { CapabilityRegistry } from '../../../controller/plugins/Registry';
 import { benchGate, MODULES, moduleList, registerModules } from '../src/modules';
 import { autoSwgBench } from '../src/AutoSwgBench';
+import { sourcesAvailable } from '../src/sources';
 import { testHost } from './helpers/setup';
 
 // A host whose registry is a real one, with njsPC's sources as given (id -> ready).
 function hostWith(sources: { [id: string]: true | string }) {
-    const r = new CapabilityRegistry();
-    for (const id of Object.keys(sources)) r.provide('njsPC', { id: id, kind: id.split('.')[0] as any, version: '1.0', ready: () => sources[id], impl: {} });
+    const r = new CapabilityRegistry(0);
+    for (const id of Object.keys(sources)) r.provide('njsPC', { id: id, kind: id.split('.')[0] as any, version: '1.0', ready: () => sources[id], impl: new Proxy({}, { get: () => () => [] }) });
     const reg = {
         provide: (d: any) => { const e = r.provide('pool-assist', d); if (e) throw new Error(e); },
         withdraw: (id: string) => { r.withdraw('pool-assist', id); },
@@ -48,6 +49,14 @@ describe('the plugin modules', () => {
             expect(autoSwgBench.runStatus().lastCheck).toBeUndefined();
         }
         finally { autoSwgBench.gate = undefined; }
+    });
+    it('a missing optional source reads as empty, and the inputs are still gathered', () => {
+        hostWith(Object.assign({}, ALL, { 'source.weather.hours': 'no weather log', 'source.pump.hours': 'no pump log' }));
+        registerModules();
+        const now = Date.now();
+        const inp = autoSwgBench.gatherInputs(now - 10 * 86400000, now);
+        expect(Array.isArray(inp.rows)).toBe(true);
+        expect(sourcesAvailable()).toMatchObject({ weather: false, pump: false, waterLog: true });
     });
     it('the forecast needs the location', () => {
         const r = hostWith(Object.assign({}, ALL, { 'source.location': 'no location in General settings' }));
