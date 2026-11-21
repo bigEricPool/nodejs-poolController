@@ -55,7 +55,7 @@ Measured on a PC with a copy of the Pi's data: the worst event-loop stall is abo
 
 The bench's parts are declared as modules in njsPC's capability registry (`src/modules.ts`; design section 14): `source.waterLog`, `source.weather.forecast`, `model.fc.bench`, `model.cya`, `model.ph`, `model.parameters` and `evaluator.bench`. njsPC registers its own sources, its built-in projection and SWG Assist. A model is available when the sources it needs are; one that isn't says why. The bench's scheduled work waits while `evaluator.bench` is not available. `GET /app/plugins/capabilities` (njsPC) or `GET /state/autoSwg/bench/modules` (the plugin) lists them all.
 
-A new module is a new entry in `MODULES`. Give it an id that starts with its kind and a major.minor version, and declare what it needs. Reach other modules through `host().registry.get(id, version)`, not by importing them, so it can move to its own bundle later.
+The bench reads every source through `src/sources.ts`, which gives a source only while it is available. A missing one reads as empty. FC models give their runs in one shape, `FcProjection` in HostApi.ts. A new module is a new entry in `MODULES`. Give it an id that starts with its kind and a major.minor version, and declare what it needs. Reach other modules through `host().registry.get(id, version)`, not by importing them, so it can move to its own bundle later.
 
 ## What the host guards
 
