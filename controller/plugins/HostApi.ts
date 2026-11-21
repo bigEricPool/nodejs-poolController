@@ -33,7 +33,7 @@ export interface SaltDay { date: string; median: number; min: number; max: numbe
 export type AutoSwgHistoryRecord = any;
 export interface ChlorinatorPowerEvent { t: string; id: number; on: boolean; }   // ChlorinatorPowerLog's
 
-export const API_VERSION = '1.0';
+export const API_VERSION = '1.1';   // 1.1: a declared backup file may drop JSON lines (BackupFileSpec)
 
 export interface PluginLogger { error(msg: string): void; warn(msg: string): void; info(msg: string): void; verbose(msg: string): void; debug(msg: string): void; }
 
@@ -55,6 +55,9 @@ export interface PluginHistorySource { id: string; name: string; kinds(): any[];
 export interface PluginRouter { get(path: string, ...h: any[]): any; put(path: string, ...h: any[]): any; post(path: string, ...h: any[]): any; delete(path: string, ...h: any[]): any; }
 
 export type PluginEvent = 'check' | 'readings';
+// A data file for njsPC's backup: a name, or a name and the JSON lines to leave out of the backup (a .jsonl file's rows the plugin can work out
+// again, such as replay rows). A restore writes back what the backup holds.
+export type BackupFileSpec = string | { name: string; dropLinesWhere?: { field: string; equals: any } };
 export type TimerHandle = number;
 
 export interface HostApi {
@@ -115,7 +118,7 @@ export interface HostApi {
         sleep(ms: number): Promise<void>;
     };
     net: { httpsGetJson(url: string, opts: { timeoutMs: number; maxBytes?: number; userAgent?: string }): Promise<any>; };
-    backup: { declareFiles(names: string[]): void; };
+    backup: { declareFiles(files: BackupFileSpec[]): void; };
 }
 
 // What a plugin bundle exports.

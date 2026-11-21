@@ -39,7 +39,7 @@ import * as fs from 'fs';
 import * as https from 'https';
 import * as path from 'path';
 import { monitorEventLoopDelay, IntervalHistogram } from 'perf_hooks';
-import { API_VERSION, HostApi, PluginEvent, PluginHistorySource, PluginManifest, PluginModule, PluginRouter } from './HostApi';
+import { API_VERSION, BackupFileSpec, HostApi, PluginEvent, PluginHistorySource, PluginManifest, PluginModule, PluginRouter } from './HostApi';
 
 export const START_TIMEOUT_MS = 10000;
 export const STOP_TIMEOUT_MS = 30000;
@@ -67,7 +67,7 @@ export interface PluginHostDeps {
 interface Instance {
     mod: PluginModule; manifest: PluginManifest; sha256?: string; from: string; loadedAt: number; alive: { on: boolean };
     routers: Map<string, any>; handlers: { ev: PluginEvent; fn: (now: number) => any }[]; history: string[];
-    timers: Set<NodeJS.Timeout>; backupFiles: string[];
+    timers: Set<NodeJS.Timeout>; backupFiles: BackupSpec[];
 }
 
 export function apiCompatible(plugin: string, host: string = API_VERSION): boolean {
@@ -90,15 +90,15 @@ export class PluginHost {
 
     // ------------------------------------------------------------ state across restarts (failed starts in a row)
     private stateFile(): string { return path.join(this.deps.dataDir, `.${this.deps.name}-host.json`); }
-    private readState(): { startFailures: number; lastError?: string; backupFiles?: string[] } {
+    private readState(): { startFailures: number; lastError?: string; backupFiles?: BackupSpec[] } {
         try {
             const s = JSON.parse(fs.readFileSync(this.stateFile(), 'utf8'));
-            return { startFailures: Number(s.startFailures) || 0, lastError: s.lastError, backupFiles: Array.isArray(s.backupFiles) ? s.backupFiles.filter(validFileName) : undefined };
+            return { startFailures: Number(s.startFailures) || 0, lastError: s.lastError, backupFiles: Array.isArray(s.backupFiles) ? normalizeSpecs(s.backupFiles) : undefined };
         }
         catch (err) { return { startFailures: 0 }; }
     }
     // Writes the host state; the remembered backup list is kept unless given.
-    private writeState(s: { startFailures: number; lastError?: string; backupFiles?: string[] }) {
+    private writeState(s: { startFailures: number; lastError?: string; backupFiles?: BackupSpec[] }) {
         try {
             const keep = typeof s.backupFiles === 'undefined' ? this.readState().backupFiles : s.backupFiles;
             fs.mkdirSync(this.deps.dataDir, { recursive: true });
@@ -206,8 +206,8 @@ export class PluginHost {
             },
             net: { httpsGetJson: guard((url: string, opts: { timeoutMs: number; maxBytes?: number; userAgent?: string }) => httpsGetJson(url, opts)) },
             backup: {
-                declareFiles: guard((names: string[]) => {
-                    inst.backupFiles = (names || []).filter(validFileName);
+                declareFiles: guard((files: BackupFileSpec[]) => {
+                    inst.backupFiles = normalizeSpecs(files);
                     // remembered, so a backup taken while the plugin is not loaded still holds its files
                     const st = this.readState();
                     if (JSON.stringify(st.backupFiles || []) !== JSON.stringify(inst.backupFiles)) this.writeState({ startFailures: st.startFailures, lastError: st.lastError, backupFiles: inst.backupFiles });
@@ -234,12 +234,20 @@ export class PluginHost {
         };
     }
     // The data files the plugin declared for njsPC's backup: the running instance's, else the last ones declared.
-    public backupFiles(): string[] { return this.inst ? this.inst.backupFiles.slice() : (this.readState().backupFiles || []); }
+    public backupFiles(): string[] { return this.backupSpecs().map(s => s.name); }
+    private backupSpecs(): BackupSpec[] { return this.inst ? this.inst.backupFiles.slice() : (this.readState().backupFiles || []); }
     // The declared files as they are now, for the backup zip (a file not there yet is left out).
     public readBackupFiles(): { name: string; text: string }[] {
         const out: { name: string; text: string }[] = [];
-        for (const name of this.backupFiles()) {
-            try { const f = path.join(this.deps.dataDir, name); if (fs.existsSync(f)) out.push({ name: name, text: fs.readFileSync(f, 'utf8') }); }
+        for (const spec of this.backupSpecs()) {
+            const name = spec.name;
+            try {
+                const f = path.join(this.deps.dataDir, name);
+                if (!fs.existsSync(f)) continue;
+                let text = fs.readFileSync(f, 'utf8');
+                if (spec.dropLinesWhere) text = dropLines(text, spec.dropLinesWhere.field, spec.dropLinesWhere.equals);
+                out.push({ name: name, text: text });
+            }
             catch (err) { this.deps.logger.warn(`${this.deps.name}: could not read ${name} for the backup: ${err && err.message}`); }
         }
         return out;
@@ -463,6 +471,29 @@ export class PluginHost {
     }
 }
 
+interface BackupSpec { name: string; dropLinesWhere?: { field: string; equals: any } }
+// The declared backup files as the host keeps them: valid names only, each once.
+function normalizeSpecs(files: any[]): BackupSpec[] {
+    const out: BackupSpec[] = [];
+    for (const f of files || []) {
+        const spec: BackupSpec = typeof f === 'string' ? { name: f } : (f && typeof f === 'object' ? { name: f.name } : undefined);
+        if (!spec || !validFileName(spec.name) || out.some(x => x.name === spec.name)) continue;
+        const d = f && typeof f === 'object' ? f.dropLinesWhere : undefined;
+        if (d && typeof d.field === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(d.field)) spec.dropLinesWhere = { field: d.field, equals: d.equals };
+        out.push(spec);
+    }
+    return out;
+}
+// A JSON-lines text without the lines whose `field` equals `equals` (a line that is not JSON is kept as it is).
+export function dropLines(text: string, field: string, equals: any): string {
+    const keep: string[] = [];
+    for (const line of text.split('\n')) {
+        if (!line.trim()) continue;
+        try { const o = JSON.parse(line); if (o && typeof o === 'object' && o[field] === equals) continue; } catch (err) { /* kept */ }
+        keep.push(line);
+    }
+    return keep.length ? keep.join('\n') + '\n' : '';
+}
 // A data file name a plugin may declare: a plain name in the data folder, no path.
 function validFileName(n: any): boolean { return typeof n === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(n) && n.indexOf('..') < 0; }
 

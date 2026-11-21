@@ -30,8 +30,15 @@ export const manifest: PluginManifest = {
     builtAt: def(() => __POOL_ASSIST_BUILT_AT__, undefined)
 };
 
-// The files the bench cannot rebuild, for njsPC's backup (design section 8).
-export const BACKUP_FILES = ['autoSwgBench.json', 'waterLog.json', 'autoSwgBenchCya.jsonl'];
+// The files the bench cannot rebuild, for njsPC's backup (design section 8): the settings, the water log, the CYA record, and the live rows of
+// its logs (the scores, the frozen fits, the pH fits and scores, each check's FC and pH projections, the saved forecasts). Replay rows are left out:
+// a replay works them out again.
+const LIVE_ONLY = { field: 'replay', equals: true };
+export const BACKUP_FILES = [
+    'autoSwgBench.json', 'waterLog.json', 'autoSwgBenchCya.jsonl', 'autoSwgBenchForecast.jsonl', 'autoSwgBenchFc.jsonl', 'autoSwgBenchChem.jsonl',
+    { name: 'autoSwgBenchScores.jsonl', dropLinesWhere: LIVE_ONLY }, { name: 'autoSwgBenchFits.jsonl', dropLinesWhere: LIVE_ONLY },
+    { name: 'autoSwgBenchChemScores.jsonl', dropLinesWhere: LIVE_ONLY }
+];
 
 let started: number | undefined;
 let stopping = false;

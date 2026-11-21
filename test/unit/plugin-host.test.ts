@@ -245,6 +245,15 @@ describe('plugin host: backup and restore of the declared files', () => {
         const later = new PluginHost(deps());
         expect(later.backupFiles()).toEqual(['autoSwgBench.json', 'waterLog.json']);
     });
+    it('leaves out the JSON lines a file was declared without (replay rows)', async () => {
+        fs.mkdirSync(path.join(base, 'data'), { recursive: true });
+        fs.writeFileSync(path.join(base, 'data', 'scores.jsonl'), '{"t":1,"replay":true}\n{"t":2}\nnot json\n{"t":3,"replay":false}\n');
+        writeBundle('current', pluginSrc('1.0.0', `a.backup.declareFiles([{ name: 'scores.jsonl', dropLinesWhere: { field: 'replay', equals: true } }, 'scores.jsonl']);`));
+        const host = new PluginHost(deps());
+        await host.loadAtStartup();
+        expect(host.backupFiles()).toEqual(['scores.jsonl']);
+        expect(host.readBackupFiles()).toEqual([{ name: 'scores.jsonl', text: '{"t":2}\nnot json\n{"t":3,"replay":false}\n' }]);
+    });
     it('restores only declared files, with the plugin stopped and started again', async () => {
         writeBundle('current', src);
         const host = new PluginHost(deps());
@@ -272,7 +281,8 @@ describe.skipIf(!fs.existsSync(path.join(real, 'pool-assist.js')))('plugin host:
         const mod: PluginModule = require(path.join(dir, 'pool-assist.js'));
         await host.startModule(mod, 'current');
         expect(host.status().routes).toEqual(['/state/autoSwg/bench', '/config/autoSwg/bench']);
-        expect(host.backupFiles()).toEqual(['autoSwgBench.json', 'waterLog.json', 'autoSwgBenchCya.jsonl']);
+        expect(host.backupFiles()).toEqual(['autoSwgBench.json', 'waterLog.json', 'autoSwgBenchCya.jsonl', 'autoSwgBenchForecast.jsonl', 'autoSwgBenchFc.jsonl',
+            'autoSwgBenchChem.jsonl', 'autoSwgBenchScores.jsonl', 'autoSwgBenchFits.jsonl', 'autoSwgBenchChemScores.jsonl']);
         expect(reg.has('swgBench')).toBe(true);
         expect(await host.unload('test')).toBe(true);
         expect(host.status().timers).toBe(0);

@@ -48,7 +48,7 @@ Measured on a PC with a copy of the Pi's data: the worst event-loop stall is abo
 
 ## Backup and model parameters (P4)
 
-- **Backup.** njsPC's backup zip holds the files the plugin declares (`njsPC/plugin-data/pool-assist/`). A restore writes back only those names, with the plugin stopped, then starts it again. The list is remembered, so a backup taken while the plugin is down still includes them.
+- **Backup.** njsPC's backup zip holds the files the plugin declares (`njsPC/plugin-data/pool-assist/`): the settings, the water log, the CYA record, the saved forecasts, the FC and pH projection runs, and the live rows of the scores, fits and pH scores. Replay rows are left out, because a replay can rebuild them. That came to about 390 KB before compression on the Pi's data, 2026-11-20. A restore writes back only those names, with the plugin stopped, then starts it again. The list is remembered, so a backup taken while the plugin is down still includes them.
 - **Parameters.** `GET /state/autoSwg/bench/parameters` returns the model's parameters, read-only: apparent volume (from salt and stabilizer additions), depth, rain and evaporation, cell output, salt sensor offset, the acid strength the doses imply, and the burn and pH fits. dashPanel shows them under **Model Parameters**.
 
 ## What the host guards
