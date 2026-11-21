@@ -57,3 +57,20 @@ describe("njsPC's own capabilities", () => {
         expect(r.status('controller.swg.assist')!.reason).toBe('SWG Assist is off');
     });
 });
+
+describe('the built-in projection as FC model runs', () => {
+    it('each run is its lead, after, hourly and reading points in time order, without the before points; it starts at its lead', async () => {
+        const { projectionRuns } = await import('../../controller/plugins/PoolAssist');
+        const pts: any[] = [
+            { t: 100, fc: 6, kind: 'lead', run: 150 }, { t: 150, fc: 5.8, kind: 'after', run: 150 }, { t: 200, fc: 5.5, kind: 'hourly', run: 150 },
+            { t: 220, fc: 5.4, kind: 'reading', run: 150 }, { t: 300, fc: 5.0, kind: 'before', run: 150 },
+            { t: 300, fc: 7, kind: 'after', run: 300 }, { t: 360, fc: 6.8, kind: 'hourly', run: 300 }
+        ];
+        const runs = projectionRuns(pts.slice().reverse());
+        expect(runs).toEqual([
+            { model: 'model.fc.swgAssist', run: 150, start: { t: 100, fc: 6 }, points: [{ t: 100, fc: 6 }, { t: 150, fc: 5.8 }, { t: 200, fc: 5.5 }, { t: 220, fc: 5.4 }] },
+            { model: 'model.fc.swgAssist', run: 300, start: undefined, points: [{ t: 300, fc: 7 }, { t: 360, fc: 6.8 }] }
+        ]);
+        expect(projectionRuns(pts, 200, 400).map(r => r.run)).toEqual([300]);
+    });
+});

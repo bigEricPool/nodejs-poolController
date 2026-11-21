@@ -69,6 +69,7 @@ import {
     simulate, summarizeOutcomes, testsFor
 } from './AutoSwgBenchSim';
 import type { CycleContext, SwgEntry } from '../../../controller/ChlorinatorUsage';
+import type { FcProjection } from '../../../controller/plugins/HostApi';
 import type { ChlorinatorOutputHour } from '../../../controller/ChlorinatorLog';
 
 // njsPC's data, through the capability registry (sources.ts): the names the bench has always used. A source that is not available reads as empty.
@@ -662,6 +663,15 @@ class AutoSwgBench {
     // The logged FC projection runs of a variant id (any version) that reach into [from, to].
     public fcRuns(id: string, from: number, to: number): any[] {
         return this.readRows<any>(FC_RUNS_FILE).filter(r => r.kind === 'run' && r.id === id && r.run >= from - (FC_AHEAD_DAYS + FC_MAX_READING_AGE_DAYS) * DAY_MS && r.run <= to).sort((a, b) => a.run - b.run);
+    }
+    // The logged runs of a variant (the main one when none is named) in the FC model contract's shape (HostApi FcProjection), made in [from, to].
+    public projectionRunsOf(from: number, to: number, variant?: string): FcProjection[] {
+        const id = variant || (this.mainVariant() || ({} as any)).id;
+        if (!id) return [];
+        return this.fcRuns(id, from, to).filter(r => r.run >= from && r.run <= to && Array.isArray(r.points) && r.points.length).map(r => ({
+            model: 'model.fc.bench', variant: r.id, version: r.v, run: r.run, start: { t: r.points[0][0], fc: r.points[0][1] },
+            points: r.points.map((p: [number, number]) => ({ t: p[0], fc: p[1] }))
+        }));
     }
     private mainVariant(): BenchVariant | undefined {
         const vs = this.getSettings().variants.filter(v => !v.retired && v.kind === 'model');

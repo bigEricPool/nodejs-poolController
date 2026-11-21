@@ -35,6 +35,22 @@ export interface SaltDay { date: string; median: number; min: number; max: numbe
 export type AutoSwgHistoryRecord = any;
 export interface ChlorinatorPowerEvent { t: string; id: number; on: boolean; }   // ChlorinatorPowerLog's
 
+// The FC model contract (design section 14): every `model.fc.*` capability at 1.0 gives its projections in this shape, so the bench can score any
+// of them and SWG Assist could use any of them (Q5). A projection is one run: the line a model drew at one time (`run`, ms), from the reading it
+// started at, at least FC_AHEAD hours ahead.
+export interface FcProjection {
+    model: string;               // the capability id
+    variant?: string; version?: number | string;
+    run: number;                 // when the projection was made (ms)
+    start?: { t: number; fc: number };   // the FC reading it started from
+    points: { t: number; fc: number }[]; // time order
+}
+export interface FcProjectionModel {
+    label: string;
+    runs(from: number, to: number, variant?: string): FcProjection[];   // the runs made in [from, to], oldest first
+    latest(asOf?: number, variant?: string): FcProjection | undefined;   // the newest run made at or before asOf (default now)
+}
+
 export const API_VERSION = '1.2';   // 1.1: a declared backup file may drop JSON lines (BackupFileSpec). 1.2: the capability registry
 
 export interface PluginLogger { error(msg: string): void; warn(msg: string): void; info(msg: string): void; verbose(msg: string): void; debug(msg: string): void; }

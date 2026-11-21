@@ -65,3 +65,24 @@ describe('the plugin modules', () => {
         expect(r.status('model.fc.bench')!.available).toBe(true);   // the forecast is optional for it
     });
 });
+
+describe('the FC model contract', () => {
+    it('model.fc.bench gives the logged runs of the main variant, or a named one, as projections', async () => {
+        const fs = await import('fs'), path = await import('path');
+        const h = testHost();
+        const T = Date.UTC(2026, 10, 1);
+        const rows = [
+            { t: T, kind: 'run', run: T, id: 'other', v: 1, from: T - 3600000, points: [[T - 3600000, 6], [T, 5.9]] },
+            { t: T + 1, kind: 'run', run: T + 1, id: 'other', v: 2, from: T, points: [[T, 7], [T + 3600000, 6.9]] }
+        ];
+        fs.writeFileSync(path.join(h.dataDir, 'autoSwgBenchFc.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+        const m: any = MODULES.find(x => x.id === 'model.fc.bench')!.impl;
+        expect(m.runs(T - 86400000, T + 86400000, 'other')).toEqual([
+            { model: 'model.fc.bench', variant: 'other', version: 1, run: T, start: { t: T - 3600000, fc: 6 }, points: [{ t: T - 3600000, fc: 6 }, { t: T, fc: 5.9 }] },
+            { model: 'model.fc.bench', variant: 'other', version: 2, run: T + 1, start: { t: T, fc: 7 }, points: [{ t: T, fc: 7 }, { t: T + 3600000, fc: 6.9 }] }
+        ]);
+        expect(m.latest(T + 86400000, 'other').version).toBe(2);
+        expect(m.latest(T, 'other').version).toBe(1);
+        expect(typeof m.label).toBe('string');
+    });
+});

@@ -38,7 +38,7 @@ import { firstChlorinatorId } from '../ChlorinatorLogService';
 import { cellUsageSince, cycleConduction, mergeSwgEntries, pctAtFromHours } from '../ChlorinatorUsage';
 import { bandDecision } from '../SwgAssistBand';
 import { saltHistory } from '../AutoSwgSaltHistory';
-import type { HostApi, PumpHourIn, TempHourIn, WeatherHourIn } from './HostApi';
+import type { FcProjection, HostApi, ProjectionPoint, PumpHourIn, TempHourIn, WeatherHourIn } from './HostApi';
 import { PluginHost } from './PluginHost';
 import { capabilities, CapabilityRegistry } from './Registry';
 
@@ -145,12 +145,32 @@ export function registerNjsCapabilities(reg: CapabilityRegistry = capabilities) 
     add({
         id: 'model.fc.swgAssist', kind: 'model', version: '1.0', label: 'SWG Assist\'s built-in FC projection',
         needs: [{ id: 'source.poolmath.log', version: '1.0' }, { id: 'source.chlorinator.log', version: '1.0', optional: true }],
-        impl: { points: (days: number) => njs().data.projectionPoints(days) }
+        impl: {
+            label: 'SWG Assist (built-in)',
+            points: (days: number) => njs().data.projectionPoints(days),
+            runs: (from: number, to: number) => projectionRuns(njs().data.projectionPoints(Math.ceil((Date.now() - from) / 86400000) + 1), from, to),
+            latest: (asOf: number = Date.now()) => projectionRuns(njs().data.projectionPoints(10), -Infinity, asOf).slice(-1)[0]
+        }
     });
     add({
         id: 'controller.swg.assist', kind: 'controller', version: '1.0', label: 'SWG Assist (range control)',
         needs: [{ id: 'model.fc.swgAssist', version: '1.0' }, { id: 'source.chlorinator.log', version: '1.0' }],
         ready: () => (sys.autoSwg as any).enabled ? true : 'SWG Assist is off', impl: {}
+    });
+}
+
+// SWG Assist's logged projection points as runs (the FC model contract): each run's lead, after, hourly and reading points, in time order, are the
+// line it drew (AutoSwgProjection.ts header). The run starts at its first lead point (the test it came from) when it has one.
+export function projectionRuns(points: ProjectionPoint[], from: number = -Infinity, to: number = Infinity): FcProjection[] {
+    const by = new Map<number, ProjectionPoint[]>();
+    for (const p of points) {
+        if (p.kind === 'before' || !(p.run >= from && p.run <= to)) continue;
+        const l = by.get(p.run); if (l) l.push(p); else by.set(p.run, [p]);
+    }
+    return Array.from(by.keys()).sort((a, b) => a - b).map(run => {
+        const pts = (by.get(run) as ProjectionPoint[]).slice().sort((a, b) => a.t - b.t);
+        const lead = pts.find(p => p.kind === 'lead');
+        return { model: 'model.fc.swgAssist', run: run, start: lead ? { t: lead.t, fc: lead.fc } : undefined, points: pts.map(p => ({ t: p.t, fc: p.fc })) };
     });
 }
 
