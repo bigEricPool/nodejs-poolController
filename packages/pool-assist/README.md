@@ -51,6 +51,12 @@ Measured on a PC with a copy of the Pi's data: the worst event-loop stall is abo
 - **Backup.** njsPC's backup zip holds the files the plugin declares (`njsPC/plugin-data/pool-assist/`): the settings, the water log, the CYA record, the saved forecasts, the FC and pH projection runs, and the live rows of the scores, fits and pH scores. Replay rows are left out, because a replay can rebuild them. That came to about 390 KB before compression on the Pi's data, 2026-11-20. A restore writes back only those names, with the plugin stopped, then starts it again. The list is remembered, so a backup taken while the plugin is down still includes them.
 - **Parameters.** `GET /state/autoSwg/bench/parameters` returns the model's parameters, read-only: apparent volume (from salt and stabilizer additions), depth, rain and evaporation, cell output, salt sensor offset, the acid strength the doses imply, and the burn and pH fits. dashPanel shows them under **Model Parameters**.
 
+## Modules and the capability registry
+
+The bench's parts are declared as modules in njsPC's capability registry (`src/modules.ts`; design section 14): `source.waterLog`, `source.weather.forecast`, `model.fc.bench`, `model.cya`, `model.ph`, `model.parameters` and `evaluator.bench`. njsPC registers its own sources, its built-in projection and SWG Assist. A model is available when the sources it needs are; one that isn't says why. The bench's scheduled work waits while `evaluator.bench` is not available. `GET /app/plugins/capabilities` (njsPC) or `GET /state/autoSwg/bench/modules` (the plugin) lists them all.
+
+A new module is a new entry in `MODULES`. Give it an id that starts with its kind and a major.minor version, and declare what it needs. Reach other modules through `host().registry.get(id, version)`, not by importing them, so it can move to its own bundle later.
+
 ## What the host guards
 
 | Guard | Behaviour |

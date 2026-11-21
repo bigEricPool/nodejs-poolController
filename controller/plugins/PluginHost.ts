@@ -40,6 +40,7 @@ import * as https from 'https';
 import * as path from 'path';
 import { monitorEventLoopDelay, IntervalHistogram } from 'perf_hooks';
 import { API_VERSION, BackupFileSpec, HostApi, PluginEvent, PluginHistorySource, PluginManifest, PluginModule, PluginRouter } from './HostApi';
+import { capabilities, CapabilityDecl, CapabilityRegistry } from './Registry';
 
 export const START_TIMEOUT_MS = 10000;
 export const STOP_TIMEOUT_MS = 30000;
@@ -61,13 +62,14 @@ export interface PluginHostDeps {
     advice: { get(kind: 'cya' | 'acid'): any; set(kind: 'cya' | 'acid', v: any): void; };
     historyRegistry(): { register(src: any): void; unregister(id: string): void } | undefined;
     newRouter(): any;                      // express.Router()
+    registry?: CapabilityRegistry;         // the process's (Registry.ts capabilities) unless given (tests)
     timeouts?: { startMs?: number; stopMs?: number };   // tests only
 }
 
 interface Instance {
     mod: PluginModule; manifest: PluginManifest; sha256?: string; from: string; loadedAt: number; alive: { on: boolean };
     routers: Map<string, any>; handlers: { ev: PluginEvent; fn: (now: number) => any }[]; history: string[];
-    timers: Set<NodeJS.Timeout>; backupFiles: BackupSpec[];
+    timers: Set<NodeJS.Timeout>; backupFiles: BackupSpec[]; regListeners: (() => void)[];
 }
 
 export function apiCompatible(plugin: string, host: string = API_VERSION): boolean {
@@ -87,6 +89,7 @@ export class PluginHost {
     private worstBlock: { ms: number; what: string; at: string } | undefined;
     private reloads = 0;
     constructor(private deps: PluginHostDeps) { }
+    private get registry(): CapabilityRegistry { return this.deps.registry || capabilities; }
 
     // ------------------------------------------------------------ state across restarts (failed starts in a row)
     private stateFile(): string { return path.join(this.deps.dataDir, `.${this.deps.name}-host.json`); }
@@ -205,6 +208,20 @@ export class PluginHost {
                 sleep: (ms: number) => new Promise<void>(resolve => { setT(resolve, ms); })
             },
             net: { httpsGetJson: guard((url: string, opts: { timeoutMs: number; maxBytes?: number; userAgent?: string }) => httpsGetJson(url, opts)) },
+            registry: {
+                provide: guard((decl: CapabilityDecl) => {
+                    const err = this.registry.provide(d.name, Object.assign({}, decl, {
+                        ready: typeof decl.ready === 'function' ? () => alive.on ? this.timed(`${decl.id} ready`, () => decl.ready!()) : 'its plugin stopped' : undefined,
+                        impl: this.guardImpl(decl.id, decl.impl, alive)
+                    }));
+                    if (err) throw new Error(err);
+                }),
+                withdraw: guard((id: string) => { this.registry.withdraw(d.name, id); }),
+                get: guard((id: string, version: string) => this.registry.get(id, version)),
+                status: guard((id: string) => this.registry.status(id)),
+                list: guard(() => this.registry.list()),
+                onChange: guard((fn: () => void) => { inst.regListeners.push(this.registry.onChange(() => { if (alive.on) this.call('a registry change', fn); })); })
+            },
             backup: {
                 declareFiles: guard((files: BackupFileSpec[]) => {
                     inst.backupFiles = normalizeSpecs(files);
@@ -214,6 +231,16 @@ export class PluginHost {
                 })
             }
         };
+    }
+
+    // A plugin's implementation as others get it: each function called through the guards (counted as this plugin's failure when it throws), and
+    // returning undefined once the instance stopped. Values that are not functions are passed as they are.
+    private guardImpl(id: string, impl: any, alive: { on: boolean }): any {
+        if (typeof impl === 'function') return (...a: any[]) => alive.on ? this.call(id, () => impl(...a)) : undefined;
+        if (!impl || typeof impl !== 'object') return impl;
+        const o: any = {};
+        for (const k of Object.keys(impl)) o[k] = typeof impl[k] === 'function' ? (...a: any[]) => alive.on ? this.call(`${id}.${k}`, () => impl[k](...a)) : undefined : impl[k];
+        return o;
     }
 
     // ------------------------------------------------------------ what njsPC calls
@@ -325,7 +352,7 @@ export class PluginHost {
         if (this.inst) throw new Error('a plugin instance is already running');
         if (!mod || typeof mod.start !== 'function' || typeof mod.stop !== 'function' || typeof mod.status !== 'function' || !mod.manifest) throw new Error('the bundle does not export manifest, start, stop and status');
         if (!apiCompatible(mod.manifest.apiVersion)) throw new Error(`built for host API ${mod.manifest.apiVersion}; this njsPC has ${API_VERSION}`);
-        const inst: Instance = { mod: mod, manifest: mod.manifest, sha256: sha256, from: from, loadedAt: Date.now(), alive: { on: true }, routers: new Map(), handlers: [], history: [], timers: new Set(), backupFiles: [] };
+        const inst: Instance = { mod: mod, manifest: mod.manifest, sha256: sha256, from: from, loadedAt: Date.now(), alive: { on: true }, routers: new Map(), handlers: [], history: [], timers: new Set(), backupFiles: [], regListeners: [] };
         const api = this.buildApi(inst);
         this.inst = inst;
         try {
@@ -348,6 +375,9 @@ export class PluginHost {
         const reg = this.deps.historyRegistry();
         for (const id of inst.history) { try { if (reg) reg.unregister(id); } catch (err) { /* the registry is njsPC's */ } }
         inst.history.length = 0;
+        for (const off of inst.regListeners) { try { off(); } catch (err) { /* nothing to do */ } }
+        inst.regListeners.length = 0;
+        this.registry.withdraw(this.deps.name);
     }
     // Stops the running instance: its stop() (bounded), then everything it registered. Resolves true when it stopped cleanly.
     public async unload(reason: string): Promise<boolean> {

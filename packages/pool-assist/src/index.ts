@@ -9,11 +9,13 @@
 //   GET  /state/autoSwg/bench/cya|chem|water     the CYA path, the water balance, the water level
 //   GET  /state/autoSwg/bench/parameters         the model's parameters, read-only (apparent volume, depth, rain k, cell output, fits)
 //   POST /state/autoSwg/bench/water, DELETE /state/autoSwg/bench/water/:id   the local water log
+//   GET  /state/autoSwg/bench/modules            the capability registry: every source, model and controller, available or why not
 //   GET/PUT /config/autoSwg/bench                the bench settings
 import type { HostApi, PluginManifest, PluginStatus } from '../../../controller/plugins/HostApi';
 import { abortWork, setHost } from './host';
 import { autoSwgBench } from './AutoSwgBench';
 import { registerBenchHistorySource } from './AutoSwgBenchHistorySource';
+import { benchGate, moduleList, registerModules } from './modules';
 
 declare const __POOL_ASSIST_VERSION__: string;
 declare const __POOL_ASSIST_COMMIT__: string;
@@ -55,6 +57,9 @@ export async function start(api: HostApi): Promise<void> {
     // the model's parameters, read-only, for sanity checks (apparent volume, depth, rain k, cell output, fits)
     st.get('/parameters', (req: any, res: any, next: any) => {
         try { return res.status(200).send(autoSwgBench.parametersCached()); } catch (err) { next(err); }
+    });
+    st.get('/modules', (req: any, res: any, next: any) => {
+        try { return res.status(200).send(moduleList()); } catch (err) { next(err); }
     });
     st.get('/scores', (req: any, res: any, next: any) => {
         try {
@@ -116,6 +121,8 @@ export async function start(api: HostApi): Promise<void> {
     api.events.on('check', now => autoSwgBench.onCheck(now));
     registerBenchHistorySource();
     api.backup.declareFiles(BACKUP_FILES);
+    registerModules();
+    autoSwgBench.gate = benchGate;
     started = api.now();
 }
 
@@ -123,6 +130,7 @@ export async function start(api: HostApi): Promise<void> {
 export async function stop(reason: string): Promise<void> {
     stopping = true;
     await autoSwgBench.stop();
+    autoSwgBench.gate = undefined;
     setHost(undefined);
     started = undefined;
 }

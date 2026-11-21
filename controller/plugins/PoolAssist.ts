@@ -39,6 +39,7 @@ import { bandDecision } from '../SwgAssistBand';
 import { saltHistory } from '../AutoSwgSaltHistory';
 import type { HostApi, PumpHourIn, TempHourIn, WeatherHourIn } from './HostApi';
 import { PluginHost } from './PluginHost';
+import { capabilities, CapabilityRegistry } from './Registry';
 
 export const POOL_ASSIST = 'pool-assist';
 
@@ -96,6 +97,55 @@ export function poolAssistNjs(): Pick<HostApi, 'config' | 'data' | 'shared'> {
     };
 }
 
+// njsPC's own capabilities (design section 14): the sources it reads, its built-in FC projection (the model SWG Assist runs today) and SWG Assist
+// itself, the one controller. Readiness is checked at each query, so a share code or a chlorinator added later makes them available. The
+// implementations are the same functions the host API's data group gives.
+export const NJSPC_OWNER = 'njsPC';
+export function registerNjsCapabilities(reg: CapabilityRegistry = capabilities) {
+    const njs = () => poolAssistNjs();
+    const loc = () => { const l = njs().config.location(); return typeof l.latitude === 'number' && typeof l.longitude === 'number'; };
+    const chlor = () => typeof firstChlorinatorId() === 'number' ? true : 'no chlorinator is set up';
+    const poolMath = () => {
+        try { return PoolMathArchive.archivedFcReadings().length > 0 || (sys.autoSwg as any).shareCode ? true : 'no PoolMath share code and no archived tests'; }
+        catch (err) { return 'the PoolMath archive could not be read'; }
+    };
+    const add = (d: any) => { const err = reg.provide(NJSPC_OWNER, d); if (err) logger.warn(`Capabilities: ${err}`); };
+    add({
+        id: 'source.poolmath.log', kind: 'source', version: '1.0', label: 'PoolMath tests and additions (the archive)', ready: poolMath,
+        impl: {
+            entries: () => njs().data.poolMathEntries(), fcReadings: () => njs().data.fcReadings(), cyaReadings: () => njs().data.cyaReadings(),
+            stabilizerAdditions: (g?: number) => njs().data.stabilizerAdditions(g), saltAdditions: () => njs().data.saltAdditions(),
+            chlorineAdditions: () => njs().data.chlorineAdditions(), swgEvents: () => njs().data.swgEvents()
+        }
+    });
+    add({ id: 'source.location', kind: 'source', version: '1.0', label: "The pool's latitude and longitude", ready: () => loc() ? true : 'no location in General settings', impl: { get: () => njs().config.location() } });
+    add({
+        id: 'source.weather.hours', kind: 'source', version: '1.0', label: 'The weather log, hourly', needs: [{ id: 'source.location', version: '1.0' }],
+        ready: () => sources.weatherHours ? true : 'this build has no weather log', impl: { hours: (a: number, b: number) => sources.weatherHours ? sources.weatherHours(a, b) : [] }
+    });
+    add({ id: 'source.waterTemp.hours', kind: 'source', version: '1.0', label: 'The water temperature, hourly', ready: () => sources.waterTempHours ? true : 'no water temperature source', impl: { hours: (a: number, b: number) => sources.waterTempHours ? sources.waterTempHours(a, b) : [] } });
+    add({ id: 'source.pump.hours', kind: 'source', version: '1.0', label: 'Pump run time, hourly', ready: () => sources.pumpHours ? true : 'no pump run log', impl: { hours: (a: number, b: number) => sources.pumpHours ? sources.pumpHours(a, b) : [] } });
+    add({
+        id: 'source.chlorinator.log', kind: 'source', version: '1.0', label: 'The chlorinator\'s output and power log', ready: chlor,
+        impl: {
+            outputHours: (days: number, now: number, id: number, firstId?: number) => njs().data.chlorinatorOutputHours(days, now, id, firstId),
+            powerEvents: (days: number, now: number, id: number) => njs().data.chlorinatorPowerEvents(days, now, id)
+        }
+    });
+    add({ id: 'source.salt.daily', kind: 'source', version: '1.0', label: 'The cell\'s salt reading, daily', ready: chlor, impl: { daily: (days: number) => njs().data.saltDaily(days) } });
+    add({ id: 'source.swg.history', kind: 'source', version: '1.0', label: 'SWG Assist\'s decisions', impl: { records: () => njs().data.swgHistory() } });
+    add({
+        id: 'model.fc.swgAssist', kind: 'model', version: '1.0', label: 'SWG Assist\'s built-in FC projection',
+        needs: [{ id: 'source.poolmath.log', version: '1.0' }, { id: 'source.chlorinator.log', version: '1.0', optional: true }],
+        impl: { points: (days: number) => njs().data.projectionPoints(days) }
+    });
+    add({
+        id: 'controller.swg.assist', kind: 'controller', version: '1.0', label: 'SWG Assist (range control)',
+        needs: [{ id: 'model.fc.swgAssist', version: '1.0' }, { id: 'source.chlorinator.log', version: '1.0' }],
+        ready: () => (sys.autoSwg as any).enabled ? true : 'SWG Assist is off', impl: {}
+    });
+}
+
 function historyRegistry(): any {
     try { const h = require('../History'); return h && h.historyRegistry; }
     catch (err) { return undefined; }
@@ -125,6 +175,10 @@ export const poolAssistHost = new PluginHost({
 
 // The host's own routes (status and reload); the plugin's prefixes are mounted where its routes have always been (see State.ts and Config.ts).
 export function initPoolAssistRoutes(app: express.Application) {
+    // every capability njsPC and the plugins registered, with whether it is available and why not
+    app.get('/app/plugins/capabilities', (req, res, next) => {
+        try { return res.status(200).send({ owners: capabilities.owners(), capabilities: capabilities.list() }); } catch (err) { next(err); }
+    });
     app.get(`/app/plugins/${POOL_ASSIST}`, (req, res, next) => {
         try { return res.status(200).send(poolAssistHost.status()); } catch (err) { next(err); }
     });

@@ -31,7 +31,7 @@ import { sl } from './controller/comms/ScreenLogic'
 import { startChlorinatorLog, stopChlorinatorLog } from './controller/ChlorinatorLogService';
 import { startPoolMathSync, stopPoolMathSync } from './controller/PoolMathSync';
 import { startPoolMathSwgLog, stopPoolMathSwgLog } from './controller/PoolMathSwgLogService';
-import { poolAssistHost } from "./controller/plugins/PoolAssist";
+import { poolAssistHost, registerNjsCapabilities } from "./controller/plugins/PoolAssist";
 
 export async function initAsync() {
     try {
@@ -46,6 +46,8 @@ export async function initAsync() {
         startPoolMathSync();
         startPoolMathSwgLog();
         // the Pool Assist plugin (the SWG Assist Model Bench): after pool control is up, and not waited for
+        // njsPC's sources, its built-in projection and SWG Assist, in the capability registry the plugins read (design section 14)
+        registerNjsCapabilities();
         void poolAssistHost.loadAtStartup();
         await webApp.initAutoBackup();
         await sl.openAsync();

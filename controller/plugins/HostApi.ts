@@ -24,6 +24,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import type { ChlorinatorOutputHour } from '../ChlorinatorLog';
 import type { PoolMathArchiveEntry } from '../PoolMathArchive';
+import type { CapabilityDecl, CapabilityStatus } from './Registry';
+export type { CapabilityDecl, CapabilityKind, CapabilityNeed, CapabilityNeedStatus, CapabilityStatus } from './Registry';
 
 // Shapes copied from njsPC (kept here so the plugin's type check does not pull in SWG Assist's service and through it the web server):
 // AutoSwgProjection.ProjectionPoint, AutoSwgService.LocalSwgEntry, AutoSwgSaltHistory.SaltDay. AutoSwgHistory's records are passed through as they are.
@@ -33,7 +35,7 @@ export interface SaltDay { date: string; median: number; min: number; max: numbe
 export type AutoSwgHistoryRecord = any;
 export interface ChlorinatorPowerEvent { t: string; id: number; on: boolean; }   // ChlorinatorPowerLog's
 
-export const API_VERSION = '1.1';   // 1.1: a declared backup file may drop JSON lines (BackupFileSpec)
+export const API_VERSION = '1.2';   // 1.1: a declared backup file may drop JSON lines (BackupFileSpec). 1.2: the capability registry
 
 export interface PluginLogger { error(msg: string): void; warn(msg: string): void; info(msg: string): void; verbose(msg: string): void; debug(msg: string): void; }
 
@@ -119,6 +121,18 @@ export interface HostApi {
     };
     net: { httpsGetJson(url: string, opts: { timeoutMs: number; maxBytes?: number; userAgent?: string }): Promise<any>; };
     backup: { declareFiles(files: BackupFileSpec[]): void; };
+
+    // The capability registry (design section 14), shared by njsPC and every plugin. What a plugin provides is withdrawn when it stops; the functions
+    // of its implementation are called through the host's guards (a throw counts as the plugin's failure, a stopped plugin's functions return
+    // undefined). get() gives an implementation only while the capability is available.
+    registry: {
+        provide(decl: CapabilityDecl): void;            // throws with the reason when refused
+        withdraw(id: string): void;
+        get<T = any>(id: string, version: string): T | undefined;
+        status(id: string): CapabilityStatus | undefined;
+        list(): CapabilityStatus[];
+        onChange(fn: () => void): void;
+    };
 }
 
 // What a plugin bundle exports.

@@ -566,7 +566,7 @@ class AutoSwgBench {
 
     // At an automatic check: every enabled variant version freezes its fit. Queued (see enqueue); never throws.
     public onCheck(now: number = Date.now()): Promise<void> {
-        if (!this.getSettings().enabled) return Promise.resolve();
+        if (!this.getSettings().enabled || !this.gateOpen()) return Promise.resolve();
         return this.enqueue('check', () => this.runCheck(now)).then(() => this.enqueueBoard());
     }
     private async runCheck(now: number): Promise<void> {
@@ -730,7 +730,7 @@ class AutoSwgBench {
     // After new FC readings: every enabled variant version scores each test of the last SCORE_DAYS days it has not scored, with the fit it froze at
     // the last check before the test. Never throws.
     public onReadings(now: number = Date.now()): Promise<void> {
-        if (!this.getSettings().enabled) return Promise.resolve();
+        if (!this.getSettings().enabled || !this.gateOpen()) return Promise.resolve();
         return this.enqueue('readings', () => this.runReadings(now)).then(() => this.enqueueBoard());
     }
     private async runReadings(now: number): Promise<void> {
@@ -1324,9 +1324,21 @@ class AutoSwgBench {
 
     // ------------------------------------------------------------ the plugin's life (index.ts)
 
+    // Whether the scheduled work may run (index.ts sets the gate from the capability registry: evaluator.bench available). The reason it may not is
+    // kept for the status.
+    public gate: (() => true | string) | undefined;
+    private gateReason: string | undefined;
+    private gateOpen(): boolean {
+        let g: true | string = true;
+        try { g = this.gate ? this.gate() : true; } catch (err) { g = `the gate failed: ${err && err.message}`; }
+        this.gateReason = g === true ? undefined : g;
+        return g === true;
+    }
+
     // What is running, for the plugin's status.
     public runStatus(): any {
         return {
+            waiting: this.gateReason,
             busy: this.busy, queue: this.queueStatus(), lastCheck: this.lastCheck ? new Date(this.lastCheck).toISOString() : undefined,
             lastScored: this.lastScored ? new Date(this.lastScored).toISOString() : undefined, lastError: this.lastError,
             replayRunning: this.replayState.running, simRunning: this.simState.running
