@@ -231,6 +231,35 @@ describe('plugin host: reload and rollback', () => {
     });
 });
 
+describe('plugin host: backup and restore of the declared files', () => {
+    const src = pluginSrc('1.0.0', `a.backup.declareFiles(['autoSwgBench.json', 'waterLog.json', '../poolConfig.json']);`);
+    it('reads the declared files for a backup, and remembers the list while the plugin is not loaded', async () => {
+        fs.mkdirSync(path.join(base, 'data'), { recursive: true });
+        fs.writeFileSync(path.join(base, 'data', 'autoSwgBench.json'), '{"enabled":true}');
+        writeBundle('current', src);
+        const host = new PluginHost(deps());
+        await host.loadAtStartup();
+        expect(host.backupFiles()).toEqual(['autoSwgBench.json', 'waterLog.json']);
+        expect(host.readBackupFiles()).toEqual([{ name: 'autoSwgBench.json', text: '{"enabled":true}' }]);
+        await host.unload('test');
+        const later = new PluginHost(deps());
+        expect(later.backupFiles()).toEqual(['autoSwgBench.json', 'waterLog.json']);
+    });
+    it('restores only declared files, with the plugin stopped and started again', async () => {
+        writeBundle('current', src);
+        const host = new PluginHost(deps());
+        await host.loadAtStartup();
+        fs.writeFileSync(path.join(base, 'data', 'poolConfig.json'), 'KEEP');
+        const r = await host.restoreFiles([{ name: 'waterLog.json', text: '[1]' }, { name: 'poolConfig.json', text: 'OVERWRITTEN' }]);
+        expect(r.restored).toEqual(['waterLog.json']);
+        expect(r.errors.join(' ')).toMatch(/poolConfig.json: not a file this plugin declared/);
+        expect(fs.readFileSync(path.join(base, 'data', 'waterLog.json'), 'utf8')).toBe('[1]');
+        expect(fs.readFileSync(path.join(base, 'data', 'poolConfig.json'), 'utf8')).toBe('KEEP');
+        expect(host.loaded()).toBe(true);
+        expect(host.status().reloads).toBe(1);
+    });
+});
+
 // The real bundle, when it has been built: it loads through the host's checks (forced: a dev build is not marked tested) and starts.
 const real = path.join(__dirname, '../../packages/pool-assist/dist');
 describe.skipIf(!fs.existsSync(path.join(real, 'pool-assist.js')))('plugin host: the Pool Assist bundle', () => {

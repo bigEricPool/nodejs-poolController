@@ -90,12 +90,20 @@ export class PluginHost {
 
     // ------------------------------------------------------------ state across restarts (failed starts in a row)
     private stateFile(): string { return path.join(this.deps.dataDir, `.${this.deps.name}-host.json`); }
-    private readState(): { startFailures: number; lastError?: string } {
-        try { const s = JSON.parse(fs.readFileSync(this.stateFile(), 'utf8')); return { startFailures: Number(s.startFailures) || 0, lastError: s.lastError }; }
+    private readState(): { startFailures: number; lastError?: string; backupFiles?: string[] } {
+        try {
+            const s = JSON.parse(fs.readFileSync(this.stateFile(), 'utf8'));
+            return { startFailures: Number(s.startFailures) || 0, lastError: s.lastError, backupFiles: Array.isArray(s.backupFiles) ? s.backupFiles.filter(validFileName) : undefined };
+        }
         catch (err) { return { startFailures: 0 }; }
     }
-    private writeState(s: { startFailures: number; lastError?: string }) {
-        try { fs.mkdirSync(this.deps.dataDir, { recursive: true }); fs.writeFileSync(this.stateFile(), JSON.stringify(s), 'utf8'); }
+    // Writes the host state; the remembered backup list is kept unless given.
+    private writeState(s: { startFailures: number; lastError?: string; backupFiles?: string[] }) {
+        try {
+            const keep = typeof s.backupFiles === 'undefined' ? this.readState().backupFiles : s.backupFiles;
+            fs.mkdirSync(this.deps.dataDir, { recursive: true });
+            fs.writeFileSync(this.stateFile(), JSON.stringify(Object.assign({}, s, { backupFiles: keep })), 'utf8');
+        }
         catch (err) { this.deps.logger.warn(`${this.deps.name}: could not save the host state: ${err && err.message}`); }
     }
 
@@ -197,7 +205,14 @@ export class PluginHost {
                 sleep: (ms: number) => new Promise<void>(resolve => { setT(resolve, ms); })
             },
             net: { httpsGetJson: guard((url: string, opts: { timeoutMs: number; maxBytes?: number; userAgent?: string }) => httpsGetJson(url, opts)) },
-            backup: { declareFiles: guard((names: string[]) => { inst.backupFiles = (names || []).filter(n => typeof n === 'string' && /^[A-Za-z0-9._-]+$/.test(n)); }) }
+            backup: {
+                declareFiles: guard((names: string[]) => {
+                    inst.backupFiles = (names || []).filter(validFileName);
+                    // remembered, so a backup taken while the plugin is not loaded still holds its files
+                    const st = this.readState();
+                    if (JSON.stringify(st.backupFiles || []) !== JSON.stringify(inst.backupFiles)) this.writeState({ startFailures: st.startFailures, lastError: st.lastError, backupFiles: inst.backupFiles });
+                })
+            }
         };
     }
 
@@ -218,7 +233,44 @@ export class PluginHost {
             catch (err) { this.fail(`${req.method} ${prefix}${req.path}`, err); next(err); }
         };
     }
-    public backupFiles(): string[] { return this.inst ? this.inst.backupFiles.slice() : []; }
+    // The data files the plugin declared for njsPC's backup: the running instance's, else the last ones declared.
+    public backupFiles(): string[] { return this.inst ? this.inst.backupFiles.slice() : (this.readState().backupFiles || []); }
+    // The declared files as they are now, for the backup zip (a file not there yet is left out).
+    public readBackupFiles(): { name: string; text: string }[] {
+        const out: { name: string; text: string }[] = [];
+        for (const name of this.backupFiles()) {
+            try { const f = path.join(this.deps.dataDir, name); if (fs.existsSync(f)) out.push({ name: name, text: fs.readFileSync(f, 'utf8') }); }
+            catch (err) { this.deps.logger.warn(`${this.deps.name}: could not read ${name} for the backup: ${err && err.message}`); }
+        }
+        return out;
+    }
+    // A restore: the plugin is stopped, the files are written back, and the plugin is started again. Only the files the plugin declared (now or
+    // last time) are written: a backup cannot put any other file into njsPC's data folder (poolConfig.json, say).
+    public async restoreFiles(files: { name: string; text: string }[]): Promise<{ restored: string[]; errors: string[] }> {
+        const res = { restored: [] as string[], errors: [] as string[] };
+        const declared = this.backupFiles();
+        for (const f of files || []) if (f && declared.indexOf(f.name) < 0) res.errors.push(`${f && f.name}: not a file this plugin declared; not restored`);
+        const list = (files || []).filter(f => f && validFileName(f.name) && declared.indexOf(f.name) >= 0 && typeof f.text === 'string');
+        if (!list.length) return res;
+        const was = !!this.inst;
+        if (was) await this.unload('restore');
+        for (const f of list) {
+            try {
+                const file = path.join(this.deps.dataDir, f.name);
+                fs.mkdirSync(this.deps.dataDir, { recursive: true });
+                fs.writeFileSync(`${file}.tmp`, f.text, 'utf8');
+                fs.renameSync(`${file}.tmp`, file);
+                res.restored.push(f.name);
+            }
+            catch (err) { res.errors.push(`${f.name}: ${err && err.message}`); }
+        }
+        if (was) {
+            const r = await this.reload('current', true);
+            if (!r.ok) res.errors.push(`the plugin did not start again: ${r.error}`);
+        }
+        this.deps.logger.info(`${this.deps.name}: restored ${res.restored.join(', ') || 'nothing'}${res.errors.length ? `; ${res.errors.join('; ')}` : ''}.`);
+        return res;
+    }
     public loaded(): boolean { return !!this.inst; }
 
     public status(): any {
@@ -410,6 +462,9 @@ export class PluginHost {
         return crypto.timingSafeEqual(Buffer.from(given), Buffer.from(want)) ? { ok: true } : { ok: false, error: 'wrong or missing x-plugin-token' };
     }
 }
+
+// A data file name a plugin may declare: a plain name in the data folder, no path.
+function validFileName(n: any): boolean { return typeof n === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(n) && n.indexOf('..') < 0; }
 
 function rmDir(dir: string) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (err) { /* nothing there */ } }
 

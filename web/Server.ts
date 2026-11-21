@@ -350,6 +350,13 @@ export class WebServer {
             zip.file('njsPC/config.json', fs.readFileSync(path.join(baseDir, 'config.json')));
             zip.file('njsPC/data/poolConfig.json', fs.readFileSync(path.join(baseDir, 'data', 'poolConfig.json')));
             zip.file('njsPC/data/poolState.json', fs.readFileSync(path.join(baseDir, 'data', 'poolState.json')));
+            // the Pool Assist plugin's files it cannot rebuild (the bench settings, the water log, the CYA record), as it declared them
+            try {
+                const { poolAssistHost, POOL_ASSIST } = require('../controller/plugins/PoolAssist');
+                const files = poolAssistHost.readBackupFiles();
+                for (const f of files) zip.file(`njsPC/plugin-data/${POOL_ASSIST}/${f.name}`, f.text);
+                if (files.length) ret.options.pluginFiles = { [POOL_ASSIST]: files.map(f => f.name) };
+            } catch (err) { ret.options.errors.push(`Pool Assist files: ${err.message}`); }
         }
         if (typeof ret.options.servers !== 'undefined' && ret.options.servers.length > 0) {
             // Back up all our servers.
@@ -493,6 +500,14 @@ export class WebServer {
                 logger.info(`Begin Restore njsPC`);
                 stats.njsPC = await sys.board.system.restore(rest.njsPC);
                 logger.info(`End Restore njsPC`);
+                // the plugins' files in the backup (written back with the plugin stopped, then started again)
+                for (const name of Object.keys(rest.pluginFiles || {})) {
+                    try {
+                        const { poolAssistHost, POOL_ASSIST } = require('../controller/plugins/PoolAssist');
+                        if (name !== POOL_ASSIST) continue;
+                        (stats as any).plugins = Object.assign((stats as any).plugins || {}, { [name]: await poolAssistHost.restoreFiles(rest.pluginFiles[name]) });
+                    } catch (err) { logger.error(`Restore of the ${name} files failed: ${err.message}`); }
+                }
             }
             // Step 3: For each REM server we need to validate the restore
             // file.
@@ -1864,6 +1879,7 @@ export class RestoreFile {
     public filename: string;
     public filePath: string;
     public njsPC: { config:any, poolConfig: any, poolState: any };
+    public pluginFiles: { [plugin: string]: { name: string; text: string }[] } = {};
     public servers: { name: string, uuid: string, serverConfig: any, controllerConfig: any }[] = [];
     public options: any;
     public errors = [];
@@ -1886,6 +1902,16 @@ export class RestoreFile {
                 this.njsPC.config = await this.extractFile(zip, 'njsPC/config.json');
                 this.njsPC.poolConfig = await this.extractFile(zip, 'njsPC/data/poolConfig.json');
                 this.njsPC.poolState = await this.extractFile(zip, 'njsPC/data/poolState.json');
+                // plugin files, kept as text (some are JSON lines, not JSON)
+                for (const plugin of Object.keys(this.options.pluginFiles || {})) {
+                    const names = Array.isArray(this.options.pluginFiles[plugin]) ? this.options.pluginFiles[plugin] : [];
+                    for (const name of names) {
+                        try {
+                            const f = zip.file(`njsPC/plugin-data/${plugin}/${name}`);
+                            if (f) (this.pluginFiles[plugin] = this.pluginFiles[plugin] || []).push({ name: name, text: await f.async('string') });
+                        } catch (err) { logger.error(`Error extracting ${plugin}/${name} from ${this.filename}: ${err.message}`); }
+                    }
+                }
             }
             if (typeof this.options.servers !== 'undefined') {
                 for (let i = 0; i < this.options.servers.length; i++) {

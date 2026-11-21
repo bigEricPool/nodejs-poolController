@@ -31,3 +31,13 @@ export function pause(ms: number): Promise<void> {
     if (current) return current.timers.sleep(ms);
     return new Promise<void>(resolve => setTimeout(resolve, ms));
 }
+// Gives the event loop back once `budgetMs` of work has passed since the last time (design section 6): long loops call this at every step, so no
+// stretch of the bench's work holds njsPC much longer than the budget. Rejects once stop() has begun, like pause.
+export const YIELD_BUDGET_MS = 20;
+let lastYield = Date.now();
+export function yieldIfDue(budgetMs: number = YIELD_BUDGET_MS): Promise<void> | undefined {
+    if (aborting) return Promise.reject(new Error('Pool Assist is stopping'));
+    if (Date.now() - lastYield < budgetMs) return undefined;
+    return pause(0).then(() => { lastYield = Date.now(); });
+}
+export function markYield() { lastYield = Date.now(); }

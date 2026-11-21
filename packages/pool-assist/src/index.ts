@@ -7,6 +7,7 @@
 //   POST /state/autoSwg/bench/replay?since=      works the scores out over the past
 //   POST /state/autoSwg/bench/simulate           the closed-loop simulator; GET /state/autoSwg/bench/sim its status
 //   GET  /state/autoSwg/bench/cya|chem|water     the CYA path, the water balance, the water level
+//   GET  /state/autoSwg/bench/parameters         the model's parameters, read-only (apparent volume, depth, rain k, cell output, fits)
 //   POST /state/autoSwg/bench/water, DELETE /state/autoSwg/bench/water/:id   the local water log
 //   GET/PUT /config/autoSwg/bench                the bench settings
 import type { HostApi, PluginManifest, PluginStatus } from '../../../controller/plugins/HostApi';
@@ -40,8 +41,13 @@ export async function start(api: HostApi): Promise<void> {
     abortWork(false);
     stopping = false;
     const st = api.routes.router();
-    st.get('/', (req: any, res: any, next: any) => {
-        try { return res.status(200).send(autoSwgBench.scoreboard()); } catch (err) { next(err); }
+    // the scoreboard is worked out by the bench's queue after each job, not here (?fresh=1 works it out again first)
+    st.get('/', async (req: any, res: any, next: any) => {
+        try { return res.status(200).send(await autoSwgBench.scoreboardCached(String(req.query.fresh) === '1')); } catch (err) { next(err); }
+    });
+    // the model's parameters, read-only, for sanity checks (apparent volume, depth, rain k, cell output, fits)
+    st.get('/parameters', (req: any, res: any, next: any) => {
+        try { return res.status(200).send(autoSwgBench.parametersCached()); } catch (err) { next(err); }
     });
     st.get('/scores', (req: any, res: any, next: any) => {
         try {

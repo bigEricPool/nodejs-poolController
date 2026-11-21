@@ -213,6 +213,41 @@ function hourMean(tEnd: number, f: (t: number) => number): number {
     return s / 6;
 }
 
+// ---------------------------------------------------------------- the sun by hour, kept
+//
+// An hour's sun on the pool and its clear-sky radiation depend only on the hour, the place and the outline, so each is worked out once and kept
+// (it is most of the time the hourly inputs take: about 0.15 s per 4000 hours on a PC, several times that on a Pi). warmSun works the hours out
+// in slices, giving the event loop back between them, so a job can fill the cache before it builds its rows.
+const SUN_KEEP_MAX = 40000;    // hours (more than four years)
+const sunCache = new Map<string, { frac: number; clear: number }>();
+let sunGeomKey = '';
+function sunKey(t: number, lat: number, lon: number): string { return `${t}|${lat}|${lon}`; }
+function useGeometry(g: BenchGeometry) {
+    const k = JSON.stringify(g || null);
+    if (k !== sunGeomKey) { sunCache.clear(); sunGeomKey = k; }
+}
+export function sunOfHour(t: number, lat: number, lon: number, geometry: BenchGeometry = DEFAULT_GEOMETRY): { frac: number; clear: number } {
+    useGeometry(geometry);
+    const k = sunKey(t, lat, lon);
+    let v = sunCache.get(k);
+    if (!v) {
+        v = { frac: hourMean(t, x => poolSunFraction(x, lat, lon, geometry).total), clear: hourMean(t, x => clearSkyRadiation(x, lat, lon)) };
+        if (sunCache.size >= SUN_KEEP_MAX) sunCache.clear();
+        sunCache.set(k, v);
+    }
+    return v;
+}
+// Fills the cache for the hours ending in (from, to], `yieldFn` between slices of about `sliceMs`.
+export async function warmSun(from: number, to: number, lat: number | undefined, lon: number | undefined, geometry: BenchGeometry, yieldFn: () => Promise<void>, sliceMs: number = 15): Promise<void> {
+    if (typeof lat !== 'number' || typeof lon !== 'number' || !isFinite(lat) || !isFinite(lon)) return;
+    const first = Math.floor(from / HOUR_MS) * HOUR_MS + HOUR_MS, last = Math.floor(to / HOUR_MS) * HOUR_MS;
+    let t0 = Date.now();
+    for (let t = first; t <= last; t += HOUR_MS) {
+        sunOfHour(t, lat, lon, geometry);
+        if (Date.now() - t0 >= sliceMs) { await yieldFn(); t0 = Date.now(); }
+    }
+}
+
 // ---------------------------------------------------------------- hourly inputs
 
 export interface BenchWeatherHour { t: number; lt?: string; solarRad?: number; solarRadMean?: number; clearness?: number; clearnessMean?: number; precipTotal?: number; temp?: number; humidity?: number; windSpeed?: number; }
@@ -272,8 +307,9 @@ export function buildHourlyInputs(src: BenchSources, from: number, to: number, g
     for (let t = first; t <= last; t += HOUR_MS) {
         const r: BenchHour = { t: t, gen: 0, genFrom: 'none', frac: 0, clear: 0 };
         if (hasPlace) {
-            r.frac = hourMean(t, x => poolSunFraction(x, src.lat, src.lon, geometry).total);
-            r.clear = hourMean(t, x => clearSkyRadiation(x, src.lat, src.lon));
+            const sun = sunOfHour(t, src.lat, src.lon, geometry);
+            r.frac = sun.frac;
+            r.clear = sun.clear;
         }
         rows.push(r); index.set(t, r);
     }

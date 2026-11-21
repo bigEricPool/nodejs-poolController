@@ -36,6 +36,21 @@ Every later bench change (no njsPC build, no restart):
 
 To turn the plugin off, set `"enabled": false` under `plugins.pool-assist` and restart or reload. SWG Assist does not depend on the plugin.
 
+## How the bench keeps njsPC responsive (P3)
+
+- **A job queue.** Checks, scoring, replays, simulations and the scoreboard run one at a time. A second request of the same kind joins the one already waiting, and nothing is skipped.
+- **Row files read once.** They're kept in memory, and every write updates the copy.
+- **The sun of each hour is worked out once.** The first pass runs in slices, giving the loop back between them.
+- **Long work yields every 20 ms.** That covers input gathering, fits, scoring, the pH work and the scoreboard.
+- **The scoreboard is built by the queue after each job, not on the request.** Before the first one, a request during a long job gets `pending: true` straight away.
+
+Measured on a PC with a copy of the Pi's data: the worst event-loop stall is about 80 ms. A replay used to stall for 190 ms between pauses and now finishes in 1.1 s instead of 5.8 s, and the scoreboard request no longer holds njsPC. On the Pi expect a few times that; its real figure shows in `GET /app/plugins/pool-assist` (`eventLoop`, `worstBlock`).
+
+## Backup and model parameters (P4)
+
+- **Backup.** njsPC's backup zip holds the files the plugin declares (`njsPC/plugin-data/pool-assist/`). A restore writes back only those names, with the plugin stopped, then starts it again. The list is remembered, so a backup taken while the plugin is down still includes them.
+- **Parameters.** `GET /state/autoSwg/bench/parameters` returns the model's parameters, read-only: apparent volume (from salt and stabilizer additions), depth, rain and evaporation, cell output, salt sensor offset, the acid strength the doses imply, and the burn and pH fits. dashPanel shows them under **Model Parameters**.
+
 ## What the host guards
 
 | Guard | Behaviour |

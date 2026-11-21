@@ -42,12 +42,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { abortWork, dataFile, host, log as logger, pause } from './host';
+import { abortWork, dataFile, host, isAborting, log as logger, markYield, pause, yieldIfDue } from './host';
+import { modelParameters } from './AutoSwgBenchParams';
 import {
     BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, chlorinePpm,
     CyaSource, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, InputStarts, inputStarts,
     Interval, intervalsFrom, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
-    ScoringSettings, scoreSummary, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, plainPath
+    ScoringSettings, scoreSummary, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, plainPath, warmSun
 } from './AutoSwgBenchModel';
 import { balanceFactor, meanDepthInches, normalizeWaterSettings, WaterBalance, waterLog, WaterSettings } from './AutoSwgBenchWater';
 import { benchForecastLog, forecastFor, waterTempBefore } from './AutoSwgBenchForecast';
@@ -88,7 +89,6 @@ const saltHistory = { daily: (days: number) => host().data.saltDaily(days) };
 const KEEP_MS = 548 * DAY_MS;          // 18 months
 const SCORE_DAYS = 60;                 // how far back onReadings looks for tests not scored yet
 const LONG_DAYS = 400;                 // the CYA path starts at the oldest CYA test this far back (see longRows)
-const PAUSE_MS = 40;
 
 // ---------------------------------------------------------------- input sources
 
@@ -195,6 +195,13 @@ function localDate(t: number): string {
 }
 const round = (x: number, d: number = 2) => { const m = Math.pow(10, d); return Math.round(x * m) / m; };
 
+// What gatherInputs gives the models (see there).
+export interface BenchInputs {
+    rows: BenchHour[]; readings: FcReading[]; cya: CyaTest[]; intervals: Interval[]; sources: BenchSources; gallons: number;
+    cyaAdds: CyaAddition[]; saltAdds: CyaAddition[]; cyaSrc: CyaSource; cyaPathAt: (asOf: number) => CyaPath;
+    starts: InputStarts; skipFit: (iv: Interval) => boolean;
+}
+
 class AutoSwgBench {
     private settings: BenchSettings | undefined;
     private busy = false;
@@ -203,6 +210,41 @@ class AutoSwgBench {
     private lastError: string | undefined;
     private replayState: { running: boolean; since?: number; done?: number; total?: number; finishedAt?: number; error?: string } = { running: false };
     private simState: { running: boolean; request?: any; done?: number; total?: number; startedAt?: number; finishedAt?: number; error?: string; results?: any } = { running: false };
+
+    // ------------------------------------------------------------ the job queue (design section 6)
+    //
+    // The checks, the scoring of new readings, replays, simulations and the scoreboard run one at a time in the order asked. A job asked for while
+    // the same kind is waiting joins it (two scoring requests become one); nothing is skipped because something else is running.
+    private jobs: { kind: string; run: () => Promise<void>; waiters: (() => void)[] }[] = [];
+    private draining = false;
+    private runningJob: string | undefined;
+    private enqueue(kind: string, run: () => Promise<void>): Promise<void> {
+        const same = this.jobs.find(j => j.kind === kind);
+        if (same) return new Promise<void>(resolve => same.waiters.push(resolve));
+        const job = { kind: kind, run: run, waiters: [] as (() => void)[] };
+        this.jobs.push(job);
+        const p = new Promise<void>(resolve => job.waiters.push(resolve));
+        void this.drain();
+        return p;
+    }
+    private async drain() {
+        if (this.draining) return;
+        this.draining = true;
+        try {
+            while (this.jobs.length) {
+                const job = this.jobs.shift();
+                if (isAborting()) { job.waiters.forEach(w => w()); continue; }
+                this.runningJob = job.kind;
+                this.busy = true;
+                markYield();
+                try { await job.run(); }
+                catch (err) { logger.warn(`SWG Assist bench: ${job.kind} failed: ${err && err.message}`); }
+                finally { this.busy = false; this.runningJob = undefined; job.waiters.forEach(w => w()); }
+            }
+        }
+        finally { this.draining = false; }
+    }
+    public queueStatus(): { running?: string; waiting: string[] } { return { running: this.runningJob, waiting: this.jobs.map(j => j.kind) }; }
 
     public getSettings(): BenchSettings {
         if (this.settings) return this.settings;
@@ -250,62 +292,88 @@ class AutoSwgBench {
             }
         }
         this.writeSettings(next);
+        if (this.board) this.boardStale();
         return next;
     }
 
+    // The bench's row files are read once and kept in memory (design F1): only the bench writes them, and every write here updates the copy. A
+    // caller gets copies of the rows, so changing one changes nothing until it is written.
+    private rowCache = new Map<string, any[]>();
     private readRows<T>(name: string): T[] {
-        const out: T[] = [];
-        try {
-            for (const line of fs.readFileSync(dataFile(name), 'utf8').split('\n')) {
-                if (!line.trim()) continue;
-                try { out.push(JSON.parse(line)); } catch (err) { /* a line cut short by a power loss */ }
+        let rows = this.rowCache.get(name);
+        if (!rows) {
+            rows = [];
+            try {
+                for (const line of fs.readFileSync(dataFile(name), 'utf8').split('\n')) {
+                    if (!line.trim()) continue;
+                    try { rows.push(JSON.parse(line)); } catch (err) { /* a line cut short by a power loss */ }
+                }
             }
+            catch (err) { if (err && err.code !== 'ENOENT') logger.warn(`SWG Assist bench: could not read ${name}: ${err.message}`); }
+            this.rowCache.set(name, rows);
         }
-        catch (err) { if (err && err.code !== 'ENOENT') logger.warn(`SWG Assist bench: could not read ${name}: ${err.message}`); }
-        return out;
+        return rows.map(r => r && typeof r === 'object' ? Object.assign({}, r) : r) as T[];
     }
     private appendRows(name: string, rows: any[]) {
         if (!rows.length) return;
         const file = dataFile(name);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.appendFileSync(file, rows.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+        const c = this.rowCache.get(name);
+        if (c) for (const r of rows) c.push(r && typeof r === 'object' ? Object.assign({}, r) : r);
     }
     // Rewrites a file keeping the rows `keep` accepts and those not older than 18 months.
     private rewriteRows(name: string, keep: (r: any) => boolean) {
         const cut = Date.now() - KEEP_MS;
-        const rows = this.readRows<any>(name).filter(r => r && r.t >= cut && keep(r));
-        const file = dataFile(name);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(`${file}.tmp`, rows.map(r => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''), 'utf8');
-        fs.renameSync(`${file}.tmp`, file);
+        this.writeAllRows(name, this.readRows<any>(name).filter(r => r && r.t >= cut && keep(r)));
     }
     private writeAllRows(name: string, rows: any[]) {
         const file = dataFile(name);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(`${file}.tmp`, rows.map(r => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''), 'utf8');
         fs.renameSync(`${file}.tmp`, file);
+        this.rowCache.set(name, rows.map(r => r && typeof r === 'object' ? Object.assign({}, r) : r));
+    }
+    // The sun of every hour a job will read, worked out in slices before it builds its rows (see warmSun).
+    private async warmFor(from: number, to: number) {
+        const loc: any = host().config.location();
+        await warmSun(from, to, loc && loc.latitude, loc && loc.longitude, this.getSettings().geometry, () => pause(0));
     }
 
     // ------------------------------------------------------------ inputs
 
     // Everything the models read for [from, to]: the hourly rows, the FC readings, the CYA tests, and the intervals between readings.
     // CYA: the tests, the stabilizer and salt additions, and the path as known at any moment (cyaPathAt, kept for the life of these inputs).
-    public gatherInputs(from: number, to: number): {
-        rows: BenchHour[]; readings: FcReading[]; cya: CyaTest[]; intervals: Interval[]; sources: BenchSources; gallons: number;
-        cyaAdds: CyaAddition[]; saltAdds: CyaAddition[]; cyaSrc: CyaSource; cyaPathAt: (asOf: number) => CyaPath;
-        starts: InputStarts; skipFit: (iv: Interval) => boolean;
-    } {
+    // The work is in stages (gatherSteps): gatherInputs runs them in one go, gatherInputsAsync gives the event loop back between them.
+    public gatherInputs(from: number, to: number): BenchInputs {
+        const g = this.gatherSteps(from, to);
+        let r = g.next();
+        while (!r.done) r = g.next();
+        return r.value;
+    }
+    public async gatherInputsAsync(from: number, to: number): Promise<BenchInputs> {
+        const g = this.gatherSteps(from, to);
+        let r = g.next();
+        while (!r.done) { await yieldIfDue(); r = g.next(); }
+        return r.value;
+    }
+    private *gatherSteps(from: number, to: number): Generator<void, BenchInputs, void> {
         const cfg: any = host().config.autoSwg();
         const gallons = cfg.gallons > 0 ? cfg.gallons : 0;
         const sources = this.sourcesFor(from, to, true);
+        yield;
         const rows = buildHourlyInputs(sources, from, to, this.getSettings().geometry);
+        yield;
         const readings = archivedFcReadings().map(r => ({ t: r.ts.getTime(), fc: r.value })).filter(r => r.t >= from && r.t <= to);
         const c = this.cyaInputs(gallons);
+        yield;
         const cya = c.cya, cyaAdds = c.cyaAdds, saltAdds = c.saltAdds, cyaPathAt = c.pathAt;
         const settings = this.getSettings();
         // each hour's concentration factor from the water balance as known now (rain, evaporation, the water log), for the variants with dilution
         const bal = cyaPathAt(Math.min(to, Date.now())).water;
-        if (bal) for (const r of rows) r.dil = balanceFactor(bal, r.t - HOUR_MS, r.t);
+        yield;
+        if (bal) for (let i = 0; i < rows.length; i++) { rows[i].dil = balanceFactor(bal, rows[i].t - HOUR_MS, rows[i].t); if (i % 500 === 499) yield; }
+        yield;
         // the intervals the model fits leave out: a long gap or thin inputs (see scoreFlags)
         const starts = inputStarts(rows), sc = settings.scoring;
         const skipFit = (iv: Interval) => gapDays(iv) > sc.maxGapDays || spanCoverage(rows, iv.t1, iv.t2, starts) < sc.minCoverage;
@@ -496,22 +564,27 @@ class AutoSwgBench {
         if (f.length) row.flags = f;
     }
 
-    // At an automatic check: every enabled variant version freezes its fit. Never throws.
-    public async onCheck(now: number = Date.now()): Promise<void> {
+    // At an automatic check: every enabled variant version freezes its fit. Queued (see enqueue); never throws.
+    public onCheck(now: number = Date.now()): Promise<void> {
+        if (!this.getSettings().enabled) return Promise.resolve();
+        return this.enqueue('check', () => this.runCheck(now)).then(() => this.enqueueBoard());
+    }
+    private async runCheck(now: number): Promise<void> {
         const s = this.getSettings();
-        if (!s.enabled || this.busy) return;
-        this.busy = true;
         try {
             // the weather forecast as known at this check, for the forecast scores of the tests to come and the projections ahead (never throws)
             const loc: any = host().config.location();
             await benchForecastLog.refresh(loc && loc.latitude, loc && loc.longitude, now);
-            const inp = this.gatherInputs(now - (this.maxFitDays() + 20) * DAY_MS, now);
+            const from = now - (this.maxFitDays() + 20) * DAY_MS;
+            await this.warmFor(from, now);
+            const inp = await this.gatherInputsAsync(from, now);
+            await yieldIfDue();
             const rows: BenchFitRow[] = [];
             for (const v of s.variants) {
                 if (v.retired) continue;
                 try { const r = this.fitAt(v, inp, now, false); if (r) rows.push(r); }
                 catch (err) { logger.warn(`SWG Assist bench: could not fit ${v.id} v${v.version}: ${err && err.message}`); }
-                await pause(PAUSE_MS);
+                await yieldIfDue();
             }
             this.appendRows(FITS_FILE, rows);
             // advice rule 3: the burn of the last two weeks with CYA left free, against the main variant's fit
@@ -524,18 +597,21 @@ class AutoSwgBench {
                 }
             }
             catch (err) { logger.warn(`SWG Assist bench: the CYA drift check failed: ${err && err.message}`); }
+            await yieldIfDue();
             this.refreshAdvice(inp, now);
+            await yieldIfDue();
             // the projection points may have been worked out again since the last check (see syncLiveRows)
             try { this.syncLiveScores(now); }
             catch (err) { logger.warn(`SWG Assist bench: updating the live scores failed: ${err && err.message}`); }
-            this.chemCheck(now);
+            await yieldIfDue();
+            await this.chemCheck(now);
+            await yieldIfDue();
             try { this.fcProjections(inp, rows, now); }
             catch (err) { logger.warn(`SWG Assist bench: the FC projections failed: ${err && err.message}`); }
             this.lastCheck = now;
             this.lastError = undefined;
         }
         catch (err) { this.lastError = err && err.message; logger.warn(`SWG Assist bench: the check failed: ${err && err.message}`); }
-        finally { this.busy = false; }
     }
     // The variants whose projections are logged for the History panel: the models (they use the sun) and any with the water balance.
     public fcVariants(): BenchVariant[] { return this.getSettings().variants.filter(v => !v.retired && v.kind !== 'live' && (v.kind === 'model' || v.dilution)); }
@@ -653,13 +729,18 @@ class AutoSwgBench {
 
     // After new FC readings: every enabled variant version scores each test of the last SCORE_DAYS days it has not scored, with the fit it froze at
     // the last check before the test. Never throws.
-    public async onReadings(now: number = Date.now()): Promise<void> {
+    public onReadings(now: number = Date.now()): Promise<void> {
+        if (!this.getSettings().enabled) return Promise.resolve();
+        return this.enqueue('readings', () => this.runReadings(now)).then(() => this.enqueueBoard());
+    }
+    private async runReadings(now: number): Promise<void> {
         const s = this.getSettings();
-        if (!s.enabled || this.busy) return;
-        this.busy = true;
         try {
             const since = now - SCORE_DAYS * DAY_MS;
-            const inp = this.gatherInputs(since - (this.maxFitDays() + 20) * DAY_MS, now);
+            const from = since - (this.maxFitDays() + 20) * DAY_MS;
+            await this.warmFor(from, now);
+            const inp = await this.gatherInputsAsync(from, now);
+            await yieldIfDue();
             const scores = this.readRows<BenchScoreRow>(SCORES_FILE).filter(r => !r.replay);
             const have = new Set(scores.map(r => `${r.id}|${r.v}|${r.t}|${r.horizon}|${r.mode}`));
             const fits = this.readRows<BenchFitRow>(FITS_FILE).filter(r => !r.replay && r.t >= since - 30 * DAY_MS).sort((a, b) => a.t - b.t);
@@ -676,34 +757,43 @@ class AutoSwgBench {
                         for (const f of mine) { if (f.t < test.t) fit = f; else break; }
                         if (!fit) continue;
                         fresh.push(...this.scoreTest(v, inp, k, fit, false).filter(r => !have.has(`${r.id}|${r.v}|${r.t}|${r.horizon}|${r.mode}`)));
+                        await yieldIfDue();
                     }
                 }
-                catch (err) { logger.warn(`SWG Assist bench: could not score ${v.id} v${v.version}: ${err && err.message}`); }
-                await pause(PAUSE_MS);
+                catch (err) { if (isAborting()) throw err; logger.warn(`SWG Assist bench: could not score ${v.id} v${v.version}: ${err && err.message}`); }
+                await yieldIfDue();
             }
             this.appendRows(SCORES_FILE, fresh);
             if (fresh.length) logger.info(`SWG Assist bench: ${fresh.length} projection score${fresh.length === 1 ? '' : 's'} added.`);
             try { this.syncLiveScores(now); }
             catch (err) { logger.warn(`SWG Assist bench: updating the live scores failed: ${err && err.message}`); }
+            await yieldIfDue();
             try { this.recordCyaTests(inp, now); }
             catch (err) { logger.warn(`SWG Assist bench: recording the CYA tests failed: ${err && err.message}`); }
+            await yieldIfDue();
             this.refreshAdvice(inp, now);
-            this.chemScore(now);
+            await yieldIfDue();
+            await this.chemScore(now);
             this.lastScored = now;
             this.lastError = undefined;
         }
         catch (err) { this.lastError = err && err.message; logger.warn(`SWG Assist bench: scoring failed: ${err && err.message}`); }
-        finally { this.busy = false; }
     }
 
     // Works the checks and scores out over the past, from `since`, as if the bench had been running: each test is scored with the fit as of the
     // last 10:00 or 22:00 check before it. Earlier replay rows are replaced; live rows are never touched. Runs in slices.
-    public async replay(since: number): Promise<void> {
-        if (this.replayState.running) return;
+    public replay(since: number): Promise<void> {
+        if (this.replayState.running) return Promise.resolve();
         this.replayState = { running: true, since: since, done: 0 };
+        return this.enqueue('replay', () => this.runReplay(since)).then(() => this.enqueueBoard());
+    }
+    private async runReplay(since: number): Promise<void> {
         try {
             const s = this.getSettings();
-            const inp = this.gatherInputs(since - (this.maxFitDays() + 20) * DAY_MS, Date.now());
+            const from = since - (this.maxFitDays() + 20) * DAY_MS, to = Date.now();
+            await this.warmFor(from, to);
+            const inp = await this.gatherInputsAsync(from, to);
+            await yieldIfDue();
             const tests = inp.readings.map((r, k) => ({ r: r, k: k })).filter(x => x.k > 0 && x.r.t >= since);
             const variants = s.variants.filter(v => !v.retired && v.kind !== 'live');
             this.replayState.total = tests.length * variants.length;
@@ -716,13 +806,16 @@ class AutoSwgBench {
                     const fit = cache.get(check);
                     if (fit && fit.fit) scores.push(...this.scoreTest(v, inp, x.k, fit, true));
                     this.replayState.done++;
-                    if (this.replayState.done % 10 === 0) await pause(PAUSE_MS);
+                    await yieldIfDue();
                 }
             }
             this.rewriteRows(FITS_FILE, r => !r.replay);
+            await yieldIfDue();
             this.rewriteRows(SCORES_FILE, r => !r.replay);
+            await yieldIfDue();
             this.appendRows(FITS_FILE, fits);
             this.appendRows(SCORES_FILE, scores);
+            await yieldIfDue();
             await this.chemReplay(since);
             logger.info(`SWG Assist bench: replay from ${new Date(since).toISOString()} wrote ${scores.length} scores for ${variants.length} variants.`);
         }
@@ -743,9 +836,78 @@ class AutoSwgBench {
         return [cols.join(',')].concat(this.scores(days).map(r => cols.map(c => cell(iso((r as any)[c]))).join(','))).join('\n') + '\n';
     }
 
+    // The scoreboard as the route serves it (design section 6): worked out by the queue after each job, not on the request, with what is running
+    // now on top. Before the first one (just after a start) the request waits for it, unless a long job (a replay) is running: then it answers at
+    // once with `pending: true` and no variants yet, so the page is neither kept waiting nor njsPC held. `fresh` works it out again first.
+    private board: { at: number; value: any } | undefined;
+    private enqueueBoard(): Promise<void> {
+        return this.enqueue('board', async () => {
+            const now = Date.now();
+            await this.warmFor(now - 14 * DAY_MS, now);
+            const g = this.scoreboardSteps();
+            let r = g.next();
+            while (!r.done) { await yieldIfDue(); r = g.next(); }
+            this.board = { at: now, value: r.value };
+            await yieldIfDue();
+            try { this.params = this.parameters(now); }
+            catch (err) { logger.warn(`SWG Assist bench: the model parameters failed: ${err && err.message}`); }
+        });
+    }
+    // The model's parameters, read-only (AutoSwgBenchParams.ts): worked out with the scoreboard, or on the request before the first one.
+    private params: any;
+    public parametersCached(): any { if (!this.params) this.params = this.parameters(Date.now()); return this.params; }
+    public parameters(now: number = Date.now()): any {
+        const cfg: any = host().config.autoSwg();
+        const gallons = cfg.gallons > 0 ? cfg.gallons : 0;
+        const s = this.getSettings();
+        const c = this.cyaInputs(gallons, now);
+        const path0 = c.pathAt(now);
+        const bal = path0.water;
+        const id = typeof cfg.chlorinatorId === 'number' ? cfg.chlorinatorId : firstChlorinatorId();
+        const chlor: any = typeof id === 'number' ? host().config.chlorinator(id) : undefined;
+        const main = this.mainVariant();
+        const fits = this.readRows<BenchFitRow>(FITS_FILE).filter(f => !f.replay && f.fit);
+        const mainFit = main ? fits.filter(f => f.id === main.id && f.v === main.version).pop() : undefined;
+        const chemRows = this.readRows<any>(CHEM_SCORES_FILE).filter(r => r.kind === 'fit' && !r.replay && r.fit);
+        const phFits = PH_VARIANTS.map(v => { const f = chemRows.filter(r => r.id === v.id).pop(); return f ? f.fit : undefined; }).filter(f => !!f);
+        let saltTests: { t: number; v: number }[] = [], strengths: number[] = [];
+        try {
+            const { ctx } = this.chemContext(now);
+            saltTests = ctx.data.salt.map(p => ({ t: p.t, v: p.v }));
+            strengths = acidChecks(ctx).map(x => x.bestStrength).filter(x => typeof x === 'number' && isFinite(x));
+        }
+        catch (err) { /* the water balance is optional here */ }
+        return modelParameters({
+            now: now, gallonsEntered: gallons, poolMathGallons: host().config.poolMathGallons(), outline: s.geometry.outline, deckToWaterIn: s.geometry.deckToWaterIn,
+            rows: c.rows, saltAdds: archivedSaltAdditions().map(a => ({ t: a.ts.getTime(), pounds: a.pounds })),
+            stabAdds: archivedStabilizerAdditions(gallons || undefined).map(a => ({ t: a.ts.getTime(), ppm: a.ppm, grams: a.grams })),
+            cyaTests: c.cya, saltTests: saltTests, water: bal, rainK: path0.rainK, evapScale: s.water.evapScale,
+            factor7: bal ? balanceFactor(bal, now - 7 * DAY_MS, now) : undefined, factor30: bal ? balanceFactor(bal, now - 30 * DAY_MS, now) : undefined,
+            cellLbsPerDay: chlor ? chlor.cellLbsPerDay : (cfg.swgLbsPerDay || 0),
+            mainFit: mainFit ? { id: mainFit.id, v: mainFit.v, t: mainFit.t, fit: mainFit.fit } : undefined, phFits: phFits, acidStrengths: strengths
+        });
+    }
+    public async scoreboardCached(fresh: boolean = false): Promise<any> {
+        if (fresh || (!this.board && !this.busy)) await this.enqueueBoard();
+        const st = this.getSettings();
+        const b = this.board ? this.board.value : { enabled: st.enabled, scoring: st.scoring, pending: true, variants: [] };
+        return Object.assign({}, b, {
+            lastCheck: this.lastCheck ? new Date(this.lastCheck).toISOString() : undefined, lastScored: this.lastScored ? new Date(this.lastScored).toISOString() : undefined,
+            lastError: this.lastError, replay: this.replayState, queue: this.queueStatus(), boardAt: this.board ? new Date(this.board.at).toISOString() : undefined
+        });
+    }
+    // The settings or the water log changed: the scoreboard is worked out again.
+    private boardStale() { this.board = undefined; void this.enqueueBoard(); }
+
     // For each variant version: live rows (last 90 days and all time) and replay rows apart, nowcast at the next test first, the paired difference
     // in absolute miss against the live projection on the same tests, the band the variant would itself show, the last ten misses, input coverage.
     public scoreboard(): any {
+        const g = this.scoreboardSteps();
+        let r = g.next();
+        while (!r.done) r = g.next();
+        return r.value;
+    }
+    private *scoreboardSteps(): Generator<void, any, void> {
         const s = this.getSettings();
         const all = this.readRows<BenchScoreRow>(SCORES_FILE);
         const now = Date.now();
@@ -763,7 +925,10 @@ class AutoSwgBench {
             sum.vsLive = pairedDifference(paired.map(r => r.miss), paired.map(r => liveByT.get(r.t)));
             return sum;
         };
-        const variants = s.variants.map(v => {
+        yield;
+        const variants: any[] = [];
+        for (const v of s.variants) { variants.push(variantBlock(v)); yield; }
+        function variantBlock(v: BenchVariant) {
             const mine = all.filter(r => r.id === v.id && r.v === v.version);
             const pick = (replay: boolean, horizon: string, mode: string, days?: number) =>
                 mine.filter(r => !!r.replay === replay && r.horizon === horizon && r.mode === mode && (!days || r.t >= now - days * DAY_MS));
@@ -786,16 +951,21 @@ class AutoSwgBench {
                 ownBand: ownBand,
                 lastMisses: liveNext.slice(-10).map(r => { const f = flagsOf(r); return { t: new Date(r.t).toISOString(), test: r.test, proj: r.proj, miss: r.miss, days: r.days, flags: f.length ? f : undefined }; })
             };
-        });
+        }
         let coverage: any, stabilizer: any, cya: any, chem: any;
         try {
-            const inp = this.gatherInputs(now - 14 * DAY_MS, now);
+            const gi = this.gatherSteps(now - 14 * DAY_MS, now);
+            let gr = gi.next();
+            while (!gr.done) { yield; gr = gi.next(); }
+            const inp = gr.value;
             coverage = Object.assign(inputCoverage(inp.rows, now - 14 * DAY_MS, now), { weatherSource: !!weatherSource(), waterTempSource: !!waterTempSource(), pumpSource: !!pumpSource(), place: typeof inp.sources.lat === 'number' });
             stabilizer = archivedStabilizerAdditions(inp.gallons).slice(-10).map(a => ({ ts: a.ts.toISOString(), grams: Math.round(a.grams), ppm: Math.round(a.ppm * 10) / 10 }));
         }
         catch (err) { coverage = { error: err && err.message }; }
+        yield;
         try { cya = this.cyaReport(120, false); }
         catch (err) { cya = { error: err && err.message }; }
+        yield;
         try { const c = this.chemReport(120, false); chem = { advice: c.advice, now: c.now, pairs: c.pairs, variants: c.variants }; }
         catch (err) { chem = { error: err && err.message }; }
         return {
@@ -859,8 +1029,8 @@ class AutoSwgBench {
             level: samples, ahead: ahead, aheadMax: round(maxLevel), spillAhead: spillAt, forecastAt: snap ? iso(snap.t) : undefined
         });
     }
-    public addWater(body: any): any { const e = waterLog.add(body); this.longCache = undefined; return e; }
-    public removeWater(id: string): boolean { const ok = waterLog.remove(id); this.longCache = undefined; return ok; }
+    public addWater(body: any): any { const e = waterLog.add(body); this.longCache = undefined; if (this.board) this.boardStale(); return e; }
+    public removeWater(id: string): boolean { const ok = waterLog.remove(id); this.longCache = undefined; if (ok && this.board) this.boardStale(); return ok; }
 
     public cyaReport(days: number, samples: boolean = true): any {
         const now = Date.now();
@@ -918,23 +1088,27 @@ class AutoSwgBench {
     }
 
     // At a check: every pH variant is fitted on what is known now (frozen for the tests to come), and the advice and the run are published. Never throws.
-    private chemCheck(now: number) {
+    private async chemCheck(now: number) {
         try {
             const s = this.getSettings().chem;
             const { ctx, clocks } = this.chemContext(now);
+            await yieldIfDue();
             const pairs = phPairs(ctx, now, s);
-            const fits = PH_VARIANTS.map(v => fitPh(v, pairs, clocks, s));
+            await yieldIfDue();
+            const fits: PhFit[] = [];
+            for (const v of PH_VARIANTS) { fits.push(fitPh(v, pairs, clocks, s)); await yieldIfDue(); }
             this.appendRows(CHEM_SCORES_FILE, fits.map(f => ({ t: now, kind: 'fit', id: f.id, fit: f })));
-            this.chemPublish(ctx, clocks, fits, now);
+            await this.chemPublish(ctx, clocks, fits, now);
         }
         catch (err) { logger.warn(`SWG Assist bench: the water balance check failed: ${err && err.message}`); }
     }
 
     // After new readings: each pH test of the last SCORE_DAYS days not scored yet, by every variant with the fit it froze at the last check before the
     // test; then the advice and the run again with the newest fits. Never throws.
-    private chemScore(now: number) {
+    private async chemScore(now: number) {
         try {
             const { ctx, clocks } = this.chemContext(now);
+            await yieldIfDue();
             const rows = this.readRows<any>(CHEM_SCORES_FILE);
             const have = new Set(rows.filter(r => r.kind === 'score' && !r.replay).map(r => `${r.id}|${r.what}|${r.t}`));
             const fits = rows.filter(r => r.kind === 'fit' && !r.replay && r.fit).sort((a, b) => a.t - b.t);
@@ -950,13 +1124,14 @@ class AutoSwgBench {
                     for (const f of fits) { if (f.id !== v.id) continue; if (f.t < b.t) fit = f; else break; }
                     if (!fit) continue;
                     fresh.push(...scorePhTest(ctx, v, fit.fit, clocks, k, fit.t, false, this.getSettings().scoring.maxGapDays));
+                    await yieldIfDue();
                 }
             }
             this.appendRows(CHEM_SCORES_FILE, fresh);
             if (fresh.length) logger.info(`SWG Assist bench: ${fresh.length} pH/CSI score${fresh.length === 1 ? '' : 's'} added.`);
             const latest: PhFit[] = [];
             for (const v of PH_VARIANTS) { const f = fits.filter(x => x.id === v.id).pop(); if (f) latest.push(f.fit); }
-            if (latest.length) this.chemPublish(ctx, clocks, latest, now);
+            if (latest.length) await this.chemPublish(ctx, clocks, latest, now);
         }
         catch (err) { logger.warn(`SWG Assist bench: scoring the pH tests failed: ${err && err.message}`); }
     }
@@ -965,12 +1140,13 @@ class AutoSwgBench {
     // ahead every 6 hours, with the CSI, TA and CYA there, appended to CHEM_RUNS_FILE for the History panel.
     private lastAcidAdvice: AcidAdvice | undefined;
     private chemTrimmedAt = 0;
-    private chemPublish(ctx: ChemContext, clocks: PhClockIndex, fits: PhFit[], now: number) {
+    private async chemPublish(ctx: ChemContext, clocks: PhClockIndex, fits: PhFit[], now: number) {
         const s = this.getSettings().chem;
         const v = PH_VARIANTS.find(x => x.id === s.main) || PH_VARIANTS[0];
         const fit = fits.find(f => f.id === v.id);
         if (!fit) return;
         const advice = acidAdvice(ctx, v, fit, clocks, now, s, shortDate);
+        await yieldIfDue();
         this.lastAcidAdvice = advice;
         host().publish.advice('acid', advice);
         const last = ctx.data.ph.filter(p => p.t <= now).pop();
@@ -978,6 +1154,7 @@ class AutoSwgBench {
         const times: number[] = [];
         for (let t = Math.ceil(last.t / CHEM_STEP_MS) * CHEM_STEP_MS; t <= now + CHEM_AHEAD_DAYS * DAY_MS; t += CHEM_STEP_MS) times.push(t);
         const ph = projectPh(ctx, v, fit, clocks, last.t, last.v, times, now);
+        await yieldIfDue();
         const r1 = (x: number) => typeof x === 'number' && isFinite(x) ? Math.round(x * 10) / 10 : undefined;
         const r2 = (x: number) => typeof x === 'number' && isFinite(x) ? Math.round(x * 100) / 100 : undefined;
         const run: any = {
@@ -1005,8 +1182,8 @@ class AutoSwgBench {
                 const fits = PH_VARIANTS.map(v => fitPh(v, pairs, clocks, s.chem));
                 cache.set(check, fits);
                 fitRows.push(...fits.map(f => ({ t: check, kind: 'fit', id: f.id, fit: f, replay: true })));
-                await pause(PAUSE_MS);
             }
+            await yieldIfDue();
             const fits = cache.get(check);
             for (const v of PH_VARIANTS) {
                 const f = fits.find(x => x.id === v.id);
@@ -1085,15 +1262,20 @@ class AutoSwgBench {
 
     // Runs the simulator in the background: the live projection, the plain averages and each model variant feed the real range control, for `seeds`
     // seeds at a test rhythm, on the 'k' plant and (when there is sun) the model plant. One seed at a time, with a pause between.
-    public async simulate(req: { rhythm?: SimRhythm; seeds?: number; days?: number; runWindow?: 'sun' | 'sunOffset' }): Promise<void> {
-        if (this.simState.running) return;
+    public simulate(req: { rhythm?: SimRhythm; seeds?: number; days?: number; runWindow?: 'sun' | 'sunOffset' }): Promise<void> {
+        if (this.simState.running) return Promise.resolve();
+        this.simState = { running: true, request: req, done: 0, startedAt: Date.now() };
+        return this.enqueue('sim', () => this.runSimulate(req));
+    }
+    private async runSimulate(req: { rhythm?: SimRhythm; seeds?: number; days?: number; runWindow?: 'sun' | 'sunOffset' }): Promise<void> {
         const rhythm: SimRhythm = req.rhythm === 'weekly' || req.rhythm === 'real' ? req.rhythm : 'twiceWeekly';
         const seeds = Math.max(1, Math.min(50, Math.floor(Number(req.seeds) || 20)));
         const days = Math.max(30, Math.min(400, Math.floor(Number(req.days) || 300)));
         this.simState = { running: true, request: { rhythm: rhythm, seeds: seeds, days: days, runWindow: req.runWindow || 'sun' }, done: 0, startedAt: Date.now() };
         try {
             const end = Math.floor(Date.now() / HOUR_MS) * HOUR_MS, start = end - days * DAY_MS;
-            const inp = this.gatherInputs(start - 60 * DAY_MS, end);
+            await this.warmFor(start - 60 * DAY_MS, end);
+            const inp = await this.gatherInputsAsync(start - 60 * DAY_MS, end);
             const cfg: any = host().config.autoSwg();
             const loc: any = host().config.location();
             const swg = inp.sources.swgEntries.map(e => ({ t: e.ts, ppmPerDay: e.ppmPerDay, hrs: e.hrs, pct: e.pct }));
@@ -1128,7 +1310,7 @@ class AutoSwgBench {
                         const sd = 1000 + k;
                         list.push(outcome(simulate(data, cal, settings, pr, testsFor(rhythm, sd, data), sd, p.plant), settings));
                         this.simState.done++;
-                        await pause(PAUSE_MS);
+                        await yieldIfDue();
                     }
                     results[p.name][pr.name] = summarizeOutcomes(list);
                 }
@@ -1145,7 +1327,7 @@ class AutoSwgBench {
     // What is running, for the plugin's status.
     public runStatus(): any {
         return {
-            busy: this.busy, lastCheck: this.lastCheck ? new Date(this.lastCheck).toISOString() : undefined,
+            busy: this.busy, queue: this.queueStatus(), lastCheck: this.lastCheck ? new Date(this.lastCheck).toISOString() : undefined,
             lastScored: this.lastScored ? new Date(this.lastScored).toISOString() : undefined, lastError: this.lastError,
             replayRunning: this.replayState.running, simRunning: this.simState.running
         };
@@ -1154,8 +1336,8 @@ class AutoSwgBench {
     public async stop(maxMs: number = 25000): Promise<void> {
         abortWork(true);
         const until = Date.now() + maxMs;
-        while ((this.busy || this.replayState.running || this.simState.running) && Date.now() < until) await new Promise<void>(r => setTimeout(r, 50));
-        if (this.busy || this.replayState.running || this.simState.running) throw new Error('the bench did not stop in time');
+        while ((this.busy || this.draining) && Date.now() < until) await new Promise<void>(r => setTimeout(r, 50));
+        if (this.busy || this.draining) throw new Error('the bench did not stop in time');
     }
 }
 
