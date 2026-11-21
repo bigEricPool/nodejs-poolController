@@ -42,9 +42,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { logger } from '../logger/Logger';
-import { sys } from './Equipment';
-import { state } from './State';
+import { abortWork, dataFile, host, log as logger, pause } from './host';
 import {
     BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, chlorinePpm,
     CyaSource, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, InputStarts, inputStarts,
@@ -65,32 +63,42 @@ import {
     buildCalendar, DEFAULT_SIM_SETTINGS, fitModelPlant, liveProjector, modelProjector, outcome, plainProjector, Projector, SimData, SimOutcome, SimRhythm, SimSettings,
     simulate, summarizeOutcomes, testsFor
 } from './AutoSwgBenchSim';
-import { archivedChlorineAdditions, archivedCyaReadings, archivedFcReadings, archivedSaltAdditions, archivedStabilizerAdditions, archivedSwgEvents, readPoolMathArchive, saltAdditionPpm } from './PoolMathArchive';
-import { readAutoSwgHistory, toLocalSwgEntries } from './AutoSwgHistory';
-import { projectionLog } from './AutoSwgProjection';
-import { chlorinatorLog } from './ChlorinatorLog';
-import { chlorinatorPowerLog } from './ChlorinatorPowerLog';
-import { firstChlorinatorId } from './ChlorinatorLogService';
-import { CycleContext, mergeSwgEntries, pctAtFromHours, SwgEntry } from './ChlorinatorUsage';
-import { saltHistory } from './AutoSwgSaltHistory';
+import type { CycleContext, SwgEntry } from '../../../controller/ChlorinatorUsage';
+import type { ChlorinatorOutputHour } from '../../../controller/ChlorinatorLog';
+
+// njsPC's data, through the host API (controller/plugins/HostApi.ts): the names the bench has always used.
+const archivedChlorineAdditions = () => host().data.chlorineAdditions();
+const archivedCyaReadings = () => host().data.cyaReadings();
+const archivedFcReadings = () => host().data.fcReadings();
+const archivedSaltAdditions = () => host().data.saltAdditions();
+const archivedStabilizerAdditions = (gallons?: number) => host().data.stabilizerAdditions(gallons);
+const archivedSwgEvents = () => host().data.swgEvents();
+const readPoolMathArchive = () => ({ entries: host().data.poolMathEntries() });
+const saltAdditionPpm = (pounds: number, gallons: number) => host().data.saltAdditionPpm(pounds, gallons);
+const readAutoSwgHistory = () => host().data.swgHistory();
+const toLocalSwgEntries = (records: any[]) => host().data.toLocalSwgEntries(records);
+const projectionLog = { read: (days: number) => host().data.projectionPoints(days) };
+const chlorinatorLog = { read: (days: number, now: number, id: number, firstId?: number): ChlorinatorOutputHour[] => host().data.chlorinatorOutputHours(days, now, id, firstId) };
+const chlorinatorPowerLog = { read: (days: number, now: number, id: number) => host().data.chlorinatorPowerEvents(days, now, id) };
+const firstChlorinatorId = () => host().config.firstChlorinatorId();
+const mergeSwgEntries = (own: SwgEntry[], others: SwgEntry[]) => host().shared.mergeSwgEntries(own, others);
+const pctAtFromHours = (hours: ChlorinatorOutputHour[]) => host().shared.pctAtFromHours(hours);
+const saltHistory = { daily: (days: number) => host().data.saltDaily(days) };
 
 const KEEP_MS = 548 * DAY_MS;          // 18 months
 const SCORE_DAYS = 60;                 // how far back onReadings looks for tests not scored yet
 const LONG_DAYS = 400;                 // the CYA path starts at the oldest CYA test this far back (see longRows)
 const PAUSE_MS = 40;
-const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------- input sources
 
 export type BenchWeatherSource = (from: number, to: number) => BenchWeatherHour[];
 export type BenchWaterTempSource = (from: number, to: number) => BenchTempHour[];
 export type BenchPumpSource = (from: number, to: number) => BenchPumpHour[];
-let weatherSource: BenchWeatherSource | undefined;
-let waterTempSource: BenchWaterTempSource | undefined;
-let pumpSource: BenchPumpSource | undefined;
-export function setBenchWeatherSource(fn: BenchWeatherSource | undefined) { weatherSource = fn; }
-export function setBenchWaterTempSource(fn: BenchWaterTempSource | undefined) { waterTempSource = fn; }
-export function setBenchPumpSource(fn: BenchPumpSource | undefined) { pumpSource = fn; }
+// the three hourly sources njsPC registers (HostApi data.weatherHours, waterTempHours, pumpHours); undefined where this build has none
+const weatherSource = (): BenchWeatherSource | undefined => host().data.weatherHours as any;
+const waterTempSource = (): BenchWaterTempSource | undefined => host().data.waterTempHours as any;
+const pumpSource = (): BenchPumpSource | undefined => host().data.pumpHours as any;
 function fromSource<T>(name: string, fn: ((a: number, b: number) => T[]) | undefined, from: number, to: number): T[] {
     if (!fn) return [];
     try { return fn(from, to) || []; }
@@ -124,7 +132,6 @@ export interface BenchDriftRow extends DriftCheck { kind: 'drift'; id: string; v
 const MAIN_VARIANT = 'sun-cya-30';
 const BASELINE_DAYS = 120;
 
-function dataFile(name: string): string { return path.join(process.cwd(), 'data', name); }
 const SETTINGS_FILE = 'autoSwgBench.json', FITS_FILE = 'autoSwgBenchFits.jsonl', SCORES_FILE = 'autoSwgBenchScores.jsonl', CYA_FILE = 'autoSwgBenchCya.jsonl';
 // the water balance (AutoSwgBenchChem.ts): the pH fits and scores, and each run's projection (pH, CSI, TA and CYA ahead, and the acid advice) for the
 // History panel (AutoSwgBenchHistorySource.ts on the wiring branch)
@@ -288,7 +295,7 @@ class AutoSwgBench {
         cyaAdds: CyaAddition[]; saltAdds: CyaAddition[]; cyaSrc: CyaSource; cyaPathAt: (asOf: number) => CyaPath;
         starts: InputStarts; skipFit: (iv: Interval) => boolean;
     } {
-        const cfg: any = sys.autoSwg;
+        const cfg: any = host().config.autoSwg();
         const gallons = cfg.gallons > 0 ? cfg.gallons : 0;
         const sources = this.sourcesFor(from, to, true);
         const rows = buildHourlyInputs(sources, from, to, this.getSettings().geometry);
@@ -310,10 +317,10 @@ class AutoSwgBench {
     }
     // What buildHourlyInputs reads for [from, to]. `withPlace` false leaves out the place, so no sun geometry is worked out (the long rows).
     private sourcesFor(from: number, to: number, withPlace: boolean): BenchSources {
-        const cfg: any = sys.autoSwg;
+        const cfg: any = host().config.autoSwg();
         const gallons = cfg.gallons > 0 ? cfg.gallons : 0;
         const id = typeof cfg.chlorinatorId === 'number' ? cfg.chlorinatorId : firstChlorinatorId();
-        const chlor: any = typeof id === 'number' ? sys.chlorinators.find(c => c.id === id) : undefined;
+        const chlor: any = typeof id === 'number' ? host().config.chlorinator(id) : undefined;
         const days = Math.ceil((Date.now() - from) / DAY_MS) + 2;
         const outputHours = typeof id === 'number' ? chlorinatorLog.read(days, Date.now(), id, firstChlorinatorId()) : [];
         let cycle: CycleContext | undefined;
@@ -323,15 +330,15 @@ class AutoSwgBench {
         }
         const own: SwgEntry[] = toLocalSwgEntries(readAutoSwgHistory()).map(e => ({ ts: new Date(e.ts).getTime(), ppmPerDay: e.ppmPerDay, hrs: e.hrs, pct: e.pct }));
         const pm: SwgEntry[] = archivedSwgEvents().map(e => ({ ts: e.ts.getTime(), ppmPerDay: e.ppmPerDay, hrs: e.hrs, pct: e.pct }));
-        const loc: any = sys.general && sys.general.location;
+        const loc: any = host().config.location();
         return {
             lat: withPlace && loc && typeof loc.latitude === 'number' ? loc.latitude : undefined, lon: withPlace && loc && typeof loc.longitude === 'number' ? loc.longitude : undefined,
             gallons: gallons, cellLbsPerDay: chlor ? chlor.cellLbsPerDay : (cfg.swgLbsPerDay || 0),
             outputHours: outputHours, cycle: cycle, swgEntries: mergeSwgEntries(own, pm),
             chlorine: cfg.creditChlorineAdditions === false ? [] : archivedChlorineAdditions().map(a => ({ ts: a.ts.getTime(), ppm: chlorinePpm(a.percent, a.ml, gallons) })),
-            weather: fromSource('weather', weatherSource, from - DAY_MS, to),
-            waterTemp: fromSource('water temperature', waterTempSource, from, to),
-            pump: fromSource('pump', pumpSource, from, to),
+            weather: fromSource('weather', weatherSource(), from - DAY_MS, to),
+            waterTemp: fromSource('water temperature', waterTempSource(), from, to),
+            pump: fromSource('pump', pumpSource(), from, to),
             // each day's median at the middle of its 24 hours (daily() dates are the ISO end of each block)
             salt: saltHistory.daily(days).map(d => ({ t: new Date(d.date).getTime() - DAY_MS / 2, ppm: d.median })).filter(d => isFinite(d.t))
         };
@@ -496,7 +503,7 @@ class AutoSwgBench {
         this.busy = true;
         try {
             // the weather forecast as known at this check, for the forecast scores of the tests to come and the projections ahead (never throws)
-            const loc: any = sys.general && sys.general.location;
+            const loc: any = host().config.location();
             await benchForecastLog.refresh(loc && loc.latitude, loc && loc.longitude, now);
             const inp = this.gatherInputs(now - (this.maxFitDays() + 20) * DAY_MS, now);
             const rows: BenchFitRow[] = [];
@@ -590,10 +597,7 @@ class AutoSwgBench {
                 .map(r => ({ t: r.t, miss: r.miss, sunShare: r.sunShare })) : [];
             const advice = cyaAdvice(now, inp.cyaPathAt(now), inp.cyaAdds, drift, misses, localDate);
             this.lastAdvice = advice;
-            if (JSON.stringify(state.autoSwg.benchCyaAdvice || null) !== JSON.stringify(advice)) {
-                state.autoSwg.benchCyaAdvice = advice;
-                state.autoSwg.emitEquipmentChange();
-            }
+            host().publish.advice('cya', advice);
         }
         catch (err) { logger.warn(`SWG Assist bench: the CYA advice failed: ${err && err.message}`); }
     }
@@ -607,7 +611,7 @@ class AutoSwgBench {
         const known = inp.cya.filter(c => c.t <= now && c.ppm > 0 && c.t > lastT && (!first || c.t >= now - BASELINE_DAYS * DAY_MS)).sort((a, b) => a.t - b.t);
         if (!known.length) return 0;
         const after = inp.cyaPathAt(now);
-        const rule = this.lastAdvice ? this.lastAdvice.rule : (state.autoSwg.benchCyaAdvice && state.autoSwg.benchCyaAdvice.rule);
+        const rule = this.lastAdvice ? this.lastAdvice.rule : (host().publish.currentAdvice('cya') && host().publish.currentAdvice('cya').rule);
         const rows: BenchCyaTestRow[] = [];
         let scores: BenchScoreRow[] | undefined, fits: BenchFitRow[] | undefined, revised = 0;
         const variants = this.getSettings().variants;
@@ -786,7 +790,7 @@ class AutoSwgBench {
         let coverage: any, stabilizer: any, cya: any, chem: any;
         try {
             const inp = this.gatherInputs(now - 14 * DAY_MS, now);
-            coverage = Object.assign(inputCoverage(inp.rows, now - 14 * DAY_MS, now), { weatherSource: !!weatherSource, waterTempSource: !!waterTempSource, pumpSource: !!pumpSource, place: typeof inp.sources.lat === 'number' });
+            coverage = Object.assign(inputCoverage(inp.rows, now - 14 * DAY_MS, now), { weatherSource: !!weatherSource(), waterTempSource: !!waterTempSource(), pumpSource: !!pumpSource(), place: typeof inp.sources.lat === 'number' });
             stabilizer = archivedStabilizerAdditions(inp.gallons).slice(-10).map(a => ({ ts: a.ts.toISOString(), grams: Math.round(a.grams), ppm: Math.round(a.ppm * 10) / 10 }));
         }
         catch (err) { coverage = { error: err && err.message }; }
@@ -807,7 +811,7 @@ class AutoSwgBench {
     public waterReport(days: number = 30): any {
         const now = Date.now();
         const d = Math.max(3, Math.min(400, Math.floor(days) || 30));
-        const cfg: any = sys.autoSwg;
+        const cfg: any = host().config.autoSwg();
         const gallons = cfg.gallons > 0 ? cfg.gallons : 0;
         const w = this.waterOptions(gallons);
         const inp = this.cyaInputs(gallons, now);
@@ -861,7 +865,7 @@ class AutoSwgBench {
     public cyaReport(days: number, samples: boolean = true): any {
         const now = Date.now();
         const d = Math.max(7, Math.min(400, Math.floor(days) || 120));
-        const cfg: any = sys.autoSwg;
+        const cfg: any = host().config.autoSwg();
         const inp = this.cyaInputs(cfg.gallons > 0 ? cfg.gallons : 0, now);
         const p = inp.pathAt(now);
         const from = now - d * DAY_MS;
@@ -880,7 +884,7 @@ class AutoSwgBench {
             storms: p.storms.filter(e => e.t2 >= from).map(storm),
             tests: p.notes.filter(n => n.t >= from).map(n => Object.assign({}, n, { t: iso(n.t) })),
             additions: inp.cyaAdds.filter(a => a.t >= from).map(a => ({ t: iso(a.t), ppm: round(a.ppm, 1) })),
-            advice: this.lastAdvice || state.autoSwg.benchCyaAdvice,
+            advice: this.lastAdvice || host().publish.currentAdvice('cya'),
             records: recorded.filter(r => r.kind === 'test').slice(-10).map(r => Object.assign({}, r, { t: iso(r.t) })),
             drift: recorded.filter(r => r.kind === 'drift').slice(-4).map(r => Object.assign({}, r, { t: iso(r.t) })),
             path: samples ? pathSamples(p, from, now).map(x => [iso(x[0]), x[1]]) : undefined
@@ -891,8 +895,8 @@ class AutoSwgBench {
 
     // The chemistry as of now: PoolMath's tests and doses, the long rows, the CYA path and the rain dilution the path uses.
     public chemContext(now: number = Date.now()): { ctx: ChemContext; clocks: PhClockIndex } {
-        const cfg: any = sys.autoSwg;
-        const pm: any = sys.poolMath;
+        const cfg: any = host().config.autoSwg();
+        const pm: any = { gallons: host().config.poolMathGallons() };
         const gallons = cfg.gallons > 0 ? cfg.gallons : (pm && pm.gallons > 0 ? pm.gallons : 0);
         const c = this.cyaInputs(gallons, now);
         const s = this.getSettings();
@@ -903,7 +907,7 @@ class AutoSwgBench {
         try { entries = readPoolMathArchive().entries || []; }
         catch (err) { logger.warn(`SWG Assist bench: could not read the PoolMath archive: ${err && err.message}`); }
         const id = typeof cfg.chlorinatorId === 'number' ? cfg.chlorinatorId : firstChlorinatorId();
-        const chlor: any = typeof id === 'number' ? sys.chlorinators.find(x => x.id === id) : undefined;
+        const chlor: any = typeof id === 'number' ? host().config.chlorinator(id) : undefined;
         const lbs = chlor ? chlor.cellLbsPerDay : (cfg.swgLbsPerDay || 0);
         const ppmPerHourAtFull = poundsToPpm(lbs / 24, gallons);
         const ctx: ChemContext = {
@@ -968,10 +972,7 @@ class AutoSwgBench {
         if (!fit) return;
         const advice = acidAdvice(ctx, v, fit, clocks, now, s, shortDate);
         this.lastAcidAdvice = advice;
-        if (JSON.stringify(state.autoSwg.benchAcidAdvice || null) !== JSON.stringify(advice)) {
-            state.autoSwg.benchAcidAdvice = advice;
-            state.autoSwg.emitEquipmentChange();
-        }
+        host().publish.advice('acid', advice);
         const last = ctx.data.ph.filter(p => p.t <= now).pop();
         if (!last) return;
         const times: number[] = [];
@@ -1053,7 +1054,7 @@ class AutoSwgBench {
                 borates: r2(borAt(ctx, now)), salt: saltAt(ctx, now), tempF: r2(tempAt(ctx, now)),
                 settles: r2(settleAt(ctx, now) + (mainFit && mainFit.c || 0)), lastTest: last ? { t: iso(last.t), ph: last.v } : undefined
             },
-            advice: this.lastAcidAdvice || state.autoSwg.benchAcidAdvice,
+            advice: this.lastAcidAdvice || host().publish.currentAdvice('acid'),
             pairs: { n: pairs.length, recent: pairs.filter(p => p.w > 1).length, since: ctx.data.acid.length ? iso(ctx.data.acid[0].t) : undefined },
             variants: variants
         };
@@ -1093,8 +1094,8 @@ class AutoSwgBench {
         try {
             const end = Math.floor(Date.now() / HOUR_MS) * HOUR_MS, start = end - days * DAY_MS;
             const inp = this.gatherInputs(start - 60 * DAY_MS, end);
-            const cfg: any = sys.autoSwg;
-            const loc: any = sys.general && sys.general.location;
+            const cfg: any = host().config.autoSwg();
+            const loc: any = host().config.location();
             const swg = inp.sources.swgEntries.map(e => ({ t: e.ts, ppmPerDay: e.ppmPerDay, hrs: e.hrs, pct: e.pct }));
             const data: SimData = {
                 start: start, end: end, lat: loc && typeof loc.latitude === 'number' ? loc.latitude : 28.5, lon: loc && typeof loc.longitude === 'number' ? loc.longitude : -81.5,
@@ -1138,6 +1139,24 @@ class AutoSwgBench {
         finally { this.simState.running = false; this.simState.finishedAt = Date.now(); }
     }
     public simStatus(): any { return this.simState; }
+
+    // ------------------------------------------------------------ the plugin's life (index.ts)
+
+    // What is running, for the plugin's status.
+    public runStatus(): any {
+        return {
+            busy: this.busy, lastCheck: this.lastCheck ? new Date(this.lastCheck).toISOString() : undefined,
+            lastScored: this.lastScored ? new Date(this.lastScored).toISOString() : undefined, lastError: this.lastError,
+            replayRunning: this.replayState.running, simRunning: this.simState.running
+        };
+    }
+    // Ends the running work at its next pause and resolves once nothing runs. Waits on plain timers: the host's are being cleared.
+    public async stop(maxMs: number = 25000): Promise<void> {
+        abortWork(true);
+        const until = Date.now() + maxMs;
+        while ((this.busy || this.replayState.running || this.simState.running) && Date.now() < until) await new Promise<void>(r => setTimeout(r, 50));
+        if (this.busy || this.replayState.running || this.simState.running) throw new Error('the bench did not stop in time');
+    }
 }
 
 // The local 10:00 or 22:00 at or before t (the automatic checks' times).

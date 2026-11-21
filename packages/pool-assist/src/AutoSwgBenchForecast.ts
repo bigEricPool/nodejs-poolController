@@ -7,8 +7,8 @@
 // data/autoSwgBenchForecast.jsonl as { t: when fetched, src, hours: [[hour end ms, sun, rain, air, rh, wind], ...] }.
 
 import * as fs from 'fs';
-import * as https from 'https';
 import * as path from 'path';
+import { dataFile, host } from './host';
 import { BenchForecast, BenchHour, ForecastHour } from './AutoSwgBenchModel';
 import { evaporationInPerHour, hourFactor } from './AutoSwgBenchWater';
 
@@ -22,7 +22,7 @@ export const FORECAST_MAX_AGE_MS = 13 * HOUR_MS;
 export type ForecastRowHour = [number, number | null, number | null, number | null, number | null, number | null];
 export interface ForecastSnapshot { t: number; src: string; hours: ForecastRowHour[]; }
 
-function filePath(): string { return path.join(process.cwd(), 'data', FILE); }
+function filePath(): string { return dataFile(FILE); }
 
 // The Open-Meteo request for a place (rounded to 0.1 degree).
 export function openMeteoUrl(lat: number, lon: number): string {
@@ -47,18 +47,9 @@ export function parseOpenMeteo(body: any): ForecastRowHour[] {
     return out;
 }
 
+// The request goes through the host, whose callbacks cannot throw into njsPC (design F7).
 function getJson(url: string, timeoutMs: number = 20000): Promise<any> {
-    return new Promise((resolve, reject) => {
-        const req = https.get(url, { headers: { 'User-Agent': 'njsPC-bench' } }, res => {
-            if (res.statusCode !== 200) { res.resume(); reject(new Error(`HTTP ${res.statusCode}`)); return; }
-            let data = '';
-            res.setEncoding('utf8');
-            res.on('data', c => data += c);
-            res.on('end', () => { try { resolve(JSON.parse(data)); } catch (err) { reject(err); } });
-        });
-        req.setTimeout(timeoutMs, () => req.destroy(new Error('timed out')));
-        req.on('error', reject);
-    });
+    return host().net.httpsGetJson(url, { timeoutMs: timeoutMs, maxBytes: 2 * 1024 * 1024, userAgent: 'njsPC-bench' });
 }
 
 export class BenchForecastLog {

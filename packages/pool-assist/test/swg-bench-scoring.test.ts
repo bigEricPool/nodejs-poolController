@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     BenchHour, BenchVariant, DAY_MS, DEFAULT_SCORING, fitVariant, HOUR_MS, inputStarts, Interval, normalizeScoring, scoreFlags, scoreSummary, spanCoverage
-} from '../../controller/AutoSwgBenchModel';
+} from '../src/AutoSwgBenchModel';
 
 const T0 = Date.UTC(2026, 5, 1);
 const day = (d: number) => T0 + d * DAY_MS;

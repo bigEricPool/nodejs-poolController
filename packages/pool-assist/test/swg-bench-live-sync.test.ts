@@ -3,10 +3,10 @@
 // had scored the 11-14 test (10 ppm) with the old projection 11.07, and it is 11.33 now.
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../logger/Logger', () => ({ logger: { error: () => {}, warn: () => {}, info: () => {}, verbose: () => {}, debug: () => {}, silly: () => {} } }));
+vi.mock('../../../logger/Logger', () => ({ logger: { error: () => {}, warn: () => {}, info: () => {}, verbose: () => {}, debug: () => {}, silly: () => {} } }));
 
-import type { BenchScoreRow } from '../../controller/AutoSwgBench';
-import { DEFAULT_SCORING, syncLiveRows } from '../../controller/AutoSwgBenchModel';
+import type { BenchScoreRow } from '../src/AutoSwgBench';
+import { DEFAULT_SCORING, syncLiveRows } from '../src/AutoSwgBenchModel';
 
 const T = Date.parse('2026-11-14T15:17:29.000Z'), T1 = Date.parse('2026-11-12T23:46:22.000Z');
 const live = (over: Partial<BenchScoreRow> = {}): BenchScoreRow => Object.assign({

@@ -7,11 +7,11 @@ import { describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 
-vi.mock('../../logger/Logger', () => ({ logger: { error: () => {}, warn: () => {}, info: () => {}, verbose: () => {}, debug: () => {}, silly: () => {} } }));
+vi.mock('../../../logger/Logger', () => ({ logger: { error: () => {}, warn: () => {}, info: () => {}, verbose: () => {}, debug: () => {}, silly: () => {} } }));
 
-import { buildHourlyInputs, HOUR_MS, poundsToPpm } from '../../controller/AutoSwgBenchModel';
-import { CycleContext, CycleSettings, PowerEvent, cellUsageForHour, cellUsageSince, cycleConduction, pctAtFromHours } from '../../controller/ChlorinatorUsage';
-import type { ChlorinatorOutputHour } from '../../controller/ChlorinatorLog';
+import { buildHourlyInputs, HOUR_MS, poundsToPpm } from '../src/AutoSwgBenchModel';
+import { CycleContext, CycleSettings, PowerEvent, cellUsageForHour, cellUsageSince, cycleConduction, pctAtFromHours } from '../../../controller/ChlorinatorUsage';
+import type { ChlorinatorOutputHour } from '../../../controller/ChlorinatorLog';
 
 const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'chlorinator-usage-real.json'), 'utf8'));
 const events: PowerEvent[] = fx.powerEvents.map((e: any) => ({ t: new Date(e.t).getTime(), on: e.on }));

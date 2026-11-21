@@ -6,7 +6,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
-import { BenchHour, BenchVariant, CyaTest, Interval, quantile, replayVariant } from '../../controller/AutoSwgBenchModel';
+import { BenchHour, BenchVariant, CyaTest, Interval, quantile, replayVariant } from '../src/AutoSwgBenchModel';
 
 const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'swg-bench-golden.json'), 'utf8'));
 const intervals: Interval[] = fx.intervals.map((x: number[]) => ({ t1: x[0], f1: x[1], t2: x[2], f2: x[3], gen: x[4] }));

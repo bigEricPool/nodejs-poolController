@@ -22,5 +22,7 @@
         "controller/**/*",
         "config/**/*", 
         "**/*.ts"
-    ]
+    ],
+    // the Pool Assist plugin builds on its own (packages/pool-assist: esbuild on the PC or CI, never on the Pi); njsPC only shares its API types with it
+    "exclude": ["node_modules", "dist", "packages"]
 }

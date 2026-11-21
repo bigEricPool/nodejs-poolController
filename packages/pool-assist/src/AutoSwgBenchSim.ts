@@ -32,8 +32,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // The outcome table is the user's criteria: hours in 7-10, below 7 and 6, above 10 and 10.5, lowest and highest FC, the daily swing, the day-to-day
 // drift and the SWG % churn.
 
-import { bandDecision, BandInput } from './SwgAssistBand';
-import { cycleConduction, CycleSettings } from './ChlorinatorUsage';
+import type { BandInput } from '../../../controller/SwgAssistBand';
+import type { CycleSettings } from '../../../controller/ChlorinatorUsage';
+import { host } from './host';
 import { BenchHour, BenchVariant, CyaTest, DAY_MS, firstRowAfter, Fit, fitVariant, HOUR_MS, Interval, plainRate, projectLoss, quantile, seededRandom, heldCya } from './AutoSwgBenchModel';
 
 const NIGHT_RATIO = 0.5;
@@ -495,7 +496,7 @@ export function simulate(data: SimData, cal: SimCalendar, s: SimSettings, projec
             if (!r) continue;
             const hrs = win.hrs;
             const full = data.ppmPerHourAtFull * hrs;
-            const d = bandDecision(bandInputFor(cal, s, data.ppmPerHourAtFull, i, r, hrs, coasting, recent));
+            const d = host().shared.bandDecision(bandInputFor(cal, s, data.ppmPerHourAtFull, i, r, hrs, coasting, recent));
             coasting = d.coasting;
             const next = Math.round(d.pct);
             sw.push({ t: ev.t, ppmPerDay: next / 100 * full, hrs: hrs, pct: next });
@@ -505,7 +506,7 @@ export function simulate(data: SimData, cal: SimCalendar, s: SimSettings, projec
         }
         // the plant: the cell by its cycles over the day's run window, less the burn
         let on: number;
-        if (win && win.off > win.on) on = cycleConduction([{ t: win.on, on: true }, { t: win.off, on: false }], t, t + HOUR_MS, s.cycle, pctAt);
+        if (win && win.off > win.on) on = host().shared.cycleConduction([{ t: win.on, on: true }, { t: win.off, on: false }], t, t + HOUR_MS, s.cycle, pctAt);
         else on = 0;
         const gen = data.ppmPerHourAtFull * on;
         let cons: number;

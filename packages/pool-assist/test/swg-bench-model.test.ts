@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 import {
     BenchHour, BenchVariant, buildHourlyInputs, DAY_MS, DEFAULT_GEOMETRY, fitVariant, heldCya, HOUR_MS, Interval, meshTransmission, pairedDifference,
     poolSunFraction, projectLoss, quantile, ridgeSolve, scoreSummary, sunPosition
-} from '../../controller/AutoSwgBenchModel';
-import { stabilizerAdditionsOf, stabilizerPpm } from '../../controller/PoolMathArchive';
+} from '../src/AutoSwgBenchModel';
+import { stabilizerAdditionsOf, stabilizerPpm } from '../../../controller/PoolMathArchive';
 
 // A place near the pool, rounded (the bench reads the real one from the njsPC location).
 const LAT = 28.5, LON = -81.5;

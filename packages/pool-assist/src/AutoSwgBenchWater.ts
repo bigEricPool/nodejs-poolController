@@ -14,6 +14,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { dataFile } from './host';
 
 const HOUR_MS = 3600000, DAY_MS = 24 * HOUR_MS;
 const GAL_PER_FT3 = 7.48052;
@@ -115,7 +116,7 @@ export function hourFactor(depth: number, rain: number, evap: number): number {
 // ---------------------------------------------------------------- the local water log (until PoolMath can log water changes)
 
 const LOG_FILE = 'waterLog.json';
-function logPath(): string { return path.join(process.cwd(), 'data', LOG_FILE); }
+function logPath(): string { return dataFile(LOG_FILE); }
 export function normalizeWaterEvent(raw: any): WaterEvent | undefined {
     if (!raw) return undefined;
     const t = typeof raw.t === 'number' ? raw.t : new Date(raw.t).getTime();
