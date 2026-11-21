@@ -30,6 +30,7 @@ import { conn } from "../../../controller/comms/Comms";
 import { config } from "../../../config/Config";
 
 import { ServiceParameterError } from "../../../controller/Errors";
+import { fetchShadowInput, readShadow, recordShadow, ShadowFetch, SHADOW_KEEP_DAYS, SHADOW_MAX_AGE_MS } from "../../../controller/SwgAssistShadow";
 import { buildCombinedHistory, buildProjectionAccuracy, buildTune, buildWhatIfSweep, computeRecommendation, computeSwgCapacity, formatLocalDateTime, latestCheckMs, minutesToHHMM, missedScheduledCheck, nextScheduledCheck, nextWindowStartAfter, releaseCalculationCaches } from "../../../controller/AutoSwgService";
 import type { AutoSwgParams, PageReadings } from "../../../controller/AutoSwgService";
 import { appendTuneHistory, markLastTuneApplied, markLastTuneHeld, readTuneHistory } from "../../../controller/AutoSwgTuneHistory";
@@ -542,7 +543,11 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
         let since = Date.now() - cfg.stormMaxDays * 86400000;
         stormOutages = (state.autoSwg.outages || []).filter(o => o && new Date(o.to).getTime() >= since).map(o => ({ from: o.from, to: o.to }));
     }
+    // The shadow model's control input, read before the calculation (it only reads what the model kept, so it returns at once). Never fails the check.
+    let shadow: ShadowFetch | undefined;
+    if (cfg.shadowModel) { try { shadow = fetchShadowInput(cfg.shadowModel, Date.now()); } catch (err) { shadow = { model: cfg.shadowModel, fallback: `its control input failed: ${err && err.message}` }; } }
     let result = await computeRecommendation({
+        shadow: shadow,
         shareCode: cfg.shareCode,
         poolName: cfg.poolName || undefined,
         gallons: cfg.gallons,
@@ -664,7 +669,9 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
         runHoursInPeriod: result.runHoursInPeriod,
         periodDayEquivalents: result.periodDayEquivalents,
         troughAddPpm: result.troughAddPpm,
+        shadow: result.shadow,
     };
+    recordShadow(result.shadow);
     // Check Now still calculates and shows while super chlorinate is on; nothing is applied until it ends.
     if (autoSwgSuperChlorOn()) result.rationale.unshift(`NOTE: ${SUPER_CHLOR_HOLD_NOTE}`);
     updateAutoSwgSuperChlorHold();
@@ -1400,6 +1407,15 @@ export class StateRoute {
         armAutoSwgSaltLog();
         // The FC line of the Water panel: the FC tests (from the local PoolMath archive) and the projected FC at each point a calculation was used (see
         // AutoSwgProjection.ts), oldest first. It reads local files only and never contacts PoolMath: GET /state/autoSwg/fc?days=30
+        // The shadow model's records (SwgAssistShadow.ts): GET /state/autoSwg/shadow?days=30. Each check's % with the chosen model beside the % applied.
+        app.get('/state/autoSwg/shadow', (req, res, next) => {
+            try {
+                let days = parseInt(req.query.days as string, 10);
+                if (isNaN(days) || days < 1 || days > SHADOW_KEEP_DAYS) days = 30;
+                return res.status(200).send({ model: sys.autoSwg.shadowModel, maxAgeHours: SHADOW_MAX_AGE_MS / 3600000, records: readShadow(days) });
+            }
+            catch (err) { next(err); }
+        });
         app.get('/state/autoSwg/fc', (req, res, next) => {
             try {
                 if (!sys.autoSwg.shareCode) return res.status(404).send({ error: 'SWG Assist is not configured.' });

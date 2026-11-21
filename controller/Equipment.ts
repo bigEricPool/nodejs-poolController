@@ -2773,6 +2773,10 @@ export class AutoSwg extends EqItem {
     public set bandIntegral(val: boolean) { this.setDataVal('bandIntegral', val); }
     public get bandScaledBias(): boolean { return this.data.bandScaledBias !== false; }
     public set bandScaledBias(val: boolean) { this.setDataVal('bandScaledBias', val); }
+    // The shadow model (SwgAssistShadow.ts): '' (off, the default), or a model.fc capability id with an optional ':variant'. Shadow only: it records
+    // the % that model would have set and never sets the SWG.
+    public get shadowModel(): string { return typeof this.data.shadowModel === 'string' ? this.data.shadowModel : ''; }
+    public set shadowModel(val: string) { const v = typeof val === 'string' ? val.trim() : ''; this.setDataVal('shadowModel', /^model\.fc\.[a-zA-Z0-9.]+(:[a-zA-Z0-9._-]+)?$/.test(v) ? v : ''); }
     public get bandBiasPerDay(): number { return this.data.bandBiasPerDay; }
     public set bandBiasPerDay(val: number) { const n = typeof val === 'number' ? val : parseFloat(val as any); this.setDataVal('bandBiasPerDay', isFinite(n) ? Math.min(0.3, Math.max(0, n)) : 0.05); }
     // Range control is in use: the mode is 'band' and Away protection is not on (it steers to its own vacation target).

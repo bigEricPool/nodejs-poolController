@@ -69,7 +69,7 @@ import {
     simulate, summarizeOutcomes, testsFor
 } from './AutoSwgBenchSim';
 import type { CycleContext, SwgEntry } from '../../../controller/ChlorinatorUsage';
-import type { FcProjection } from '../../../controller/plugins/HostApi';
+import type { ControlInput, FcProjection } from '../../../controller/plugins/HostApi';
 import type { ChlorinatorOutputHour } from '../../../controller/ChlorinatorLog';
 
 // njsPC's data, through the capability registry (sources.ts): the names the bench has always used. A source that is not available reads as empty.
@@ -148,6 +148,14 @@ const CHEM_SCORES_FILE = 'autoSwgBenchChemScores.jsonl', CHEM_RUNS_FILE = 'autoS
 const CHEM_AHEAD_DAYS = 7, CHEM_STEP_MS = 6 * HOUR_MS;
 // Each check's FC projection by every variant that uses the weather (the models, and any with the water balance), for the History panel: from the
 // last FC reading to the check on the weather that happened, then FC_AHEAD_DAYS ahead on the saved forecast. Kept FC_KEEP_DAYS days.
+// The FC of a logged run's points at t, straight between the points; undefined outside them.
+export function fcAtPoints(pts: [number, number][], t: number): number | undefined {
+    if (!pts.length || t < pts[0][0] || t > pts[pts.length - 1][0]) return undefined;
+    for (let k = 1; k < pts.length; k++) {
+        if (pts[k][0] >= t) { const [ta, fa] = pts[k - 1], [tb, fb] = pts[k]; return tb === ta ? fb : Math.round((fa + (fb - fa) * (t - ta) / (tb - ta)) * 100) / 100; }
+    }
+    return pts[pts.length - 1][1];
+}
 const FC_RUNS_FILE = 'autoSwgBenchFc.jsonl', FC_AHEAD_DAYS = 3, FC_KEEP_DAYS = 120, FC_MAX_READING_AGE_DAYS = 10;
 
 function sameDefinition(a: BenchVariant, b: BenchVariant): boolean {
@@ -654,8 +662,11 @@ class AutoSwgBench {
                 const fcNow = pts[pts.length - 1][1];
                 if (fcst) projectLoss(v, fr.fit, rows, inp.cyaSrc, now, seen, fcNow, ahead, fcst, trace);
             }
+            // b24: the burn over the day after the check (the FC the run loses less what the rows say is made), for SWG Assist's shadow model
+            const f0 = fcAtPoints(pts, now), f1 = fcAtPoints(pts, now + DAY_MS);
+            const b24 = typeof f0 === 'number' && typeof f1 === 'number' ? Math.round((f0 + generationBetween(rows, now, now + DAY_MS) - f1) * 100) / 100 : undefined;
             // t as well as run: the file's trim keeps rows by t
-            out.push({ t: now, kind: 'run', run: now, id: v.id, v: v.version, from: last.t, wx: fhours ? 'saved' : 'clearness', points: pts });
+            out.push({ t: now, kind: 'run', run: now, id: v.id, v: v.version, from: last.t, wx: fhours ? 'saved' : 'clearness', b24: b24, points: pts });
         }
         this.appendRows(FC_RUNS_FILE, out);
         if (now - this.fcTrimmedAt > 7 * DAY_MS) { this.fcTrimmedAt = now; this.rewriteRows(FC_RUNS_FILE, r => r.run >= now - FC_KEEP_DAYS * DAY_MS); }
@@ -672,6 +683,19 @@ class AutoSwgBench {
             model: 'model.fc.bench', variant: r.id, version: r.v, run: r.run, start: { t: r.points[0][0], fc: r.points[0][1] },
             points: r.points.map((p: [number, number]) => ({ t: p[0], fc: p[1] }))
         }));
+    }
+    // The FC model contract's control input (1.1): from the newest logged run of the variant made at or before asOf, its FC at asOf and its burn
+    // over the day after the run. It only reads what was kept, so it returns at once; SWG Assist judges its age and its starting reading.
+    public controlInputOf(asOf: number, variant?: string): ControlInput | undefined {
+        const id = variant || (this.mainVariant() || ({} as any)).id;
+        if (!id) return undefined;
+        const r = this.fcRuns(id, asOf - FC_AHEAD_DAYS * DAY_MS, asOf).filter(x => x.run <= asOf && Array.isArray(x.points) && x.points.length).pop();
+        if (!r) return undefined;
+        const fcNow = fcAtPoints(r.points, asOf);
+        return {
+            run: r.run, fromReading: { t: r.points[0][0], fc: r.points[0][1] }, fcNow: typeof fcNow === 'number' ? fcNow : NaN,
+            burnPerDay: typeof r.b24 === 'number' ? r.b24 : NaN, horizonHours: Math.round((r.points[r.points.length - 1][0] - r.run) / HOUR_MS), basis: `${r.id} v${r.v}`
+        };
     }
     private mainVariant(): BenchVariant | undefined {
         const vs = this.getSettings().variants.filter(v => !v.retired && v.kind === 'model');

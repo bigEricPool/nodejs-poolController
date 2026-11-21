@@ -49,6 +49,17 @@ export interface FcProjectionModel {
     label: string;
     runs(from: number, to: number, variant?: string): FcProjection[];   // the runs made in [from, to], oldest first
     latest(asOf?: number, variant?: string): FcProjection | undefined;   // the newest run made at or before asOf (default now)
+    // 1.1: what SWG Assist's shadow model reads (controller/SwgAssistShadow.ts, design section 15). Worked out ahead and only read here, so it returns
+    // at once; undefined when the model has none.
+    controlInput?(asOf: number, variant?: string): ControlInput | undefined;
+}
+export interface ControlInput {
+    run: number;                             // when the model worked it out (ms)
+    fromReading: { t: number; fc: number };  // the FC reading it started from
+    fcNow: number;                           // its FC at asOf (ppm)
+    burnPerDay: number;                      // its burn over the day after the run (ppm per day)
+    horizonHours: number;                    // how far ahead the run reaches
+    basis: string;                           // which variant and version
 }
 
 export const API_VERSION = '1.2';   // 1.1: a declared backup file may drop JSON lines (BackupFileSpec). 1.2: the capability registry

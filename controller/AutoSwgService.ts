@@ -56,6 +56,7 @@ import { readSuperChlorRuns } from './AutoSwgSuperChlor';
 import type { SuperChlorRun } from './AutoSwgSuperChlor';
 import { cycleGenerationPpm, readFaultHours, readPowerEvents } from './AutoSwgCycleCount';
 import type { PowerEvent } from './ChlorinatorUsage';
+import { sameReading, ShadowFetch, ShadowResult } from './SwgAssistShadow';
 
 // How old the newest FC reading can be before the result says its projection is mostly
 // extrapolation.
@@ -235,6 +236,8 @@ export interface AutoSwgParams {
     // credited with what the cell really made, counted by its cycles from the power events (see AutoSwgCycleCount.ts), instead of the % over the run
     // window. Omitted, or cycleHours 0: the run window throughout.
     chlorCycle?: { id?: number; cycleHours: number; restartsOnPower: boolean; burstFirst: boolean };
+    // The shadow model's control input (SwgAssistShadow.ts), live checks only: worked out beside the applied %, never in place of it.
+    shadow?: ShadowFetch;
     // The chlorinator's power events. Read from data/chlorinatorPowerLog.jsonl when not given; tests pass their own. Never recorded in the history's inputs.
     powerEvents?: PowerEvent[];
     // The starts (ms) of the clock hours in which the cell reported a fault (CELL_FAULT, see AutoSwgCycleCount.ts): their conduction is not credited. Read
@@ -282,6 +285,7 @@ export interface AutoSwgResult {
     // On every check: the burn and maintenance % (one decimal) as of the newest FC reading (asOf), and the suggested Trip Maintenance Multiplier with the
     // highest running average over the last AWAY_SUGGEST_LOOKBACK_DAYS days (peakBurnPpmPerDay, at the reading peakAt) it came from.
     awayBasis?: { burnPpmPerDay: number; maintenancePct: number; asOf: string; peakBurnPpmPerDay: number; peakAt: string; suggestedMultiplier: number };
+    shadow?: ShadowResult;                   // what the shadow model would have set (only when params.shadow was given)
     bandStaleAt?: string;                    // the same: ISO time the last reading is BAND_STALE_DAYS old, when the hold ends whatever the projection says
     fcModelChange: number;           // the modelled FC change since the last reading, before weighting (generated minus consumed)
     fcAdded: number;                 // liquid chlorine added since the last reading (ppm), with what super chlorinate made over the SWG entries
@@ -1673,6 +1677,7 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     // Range control (SwgAssistBand.ts): keep FC between a low and a high value instead of steering to one target. Everything above has worked out the maintenance %, the projected
     // FC and the burn; this decides the % from them and replaces what the point target said. One run period ahead is the horizon for a boost, as for a new target.
     let bandResult: BandDecision | undefined;
+    let shadowOut: Partial<ShadowResult> | undefined;
     if (params.band && !(params.away && params.away.active) && swgHours > 0 && maxDailyPpmAtFull > 0) {
         try {
             const band = params.band;
@@ -1691,7 +1696,7 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
                 peakDayEq = dayEquivalents(rightNow, winEnd);
             }
             const recentReadings = fcEvents.filter(e => e.ts.getTime() <= rightNow.getTime()).slice(-3).map(e => e.value);
-            const decision = bandDecision({
+            const bandIn = {
                 peakCap: band.peakCap === true, peakRunHours: peakRunHours, peakDayEq: peakDayEq, integral: typeof band.integral === 'number' ? band.integral : 0, recentReadings: recentReadings,
                 scaledBias: band.scaledBias === true, lastReading: lastFc.value,
                 projectedFc: projectedCurrentFc, avgPerDay: avgPerDay, elapsedDays: elapsedDays, low: band.low, high: band.high,
@@ -1699,7 +1704,22 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
                 guardPerDay: typeof band.guardPerDay === 'number' ? band.guardPerDay : 0.3, guardCap: typeof band.guardCap === 'number' ? band.guardCap : 2,
                 maintenancePct: recommendedPct, marginPpm: bandMargin, periodDayEq: bandEq, periodRunHours: bandRun, boostPeriods: boostPeriods,
                 ppmPerHourAtFull: maxDailyPpmAtFull / swgHours, coasting: band.coasting === true
-            });
+            };
+            const decision = bandDecision(bandIn);
+            if (params.shadow && params.shadow.input) {
+                const inp = params.shadow.input;
+                const off = sameReading(inp, lastFc.ts.getTime());
+                if (off) shadowOut = { fallback: off };
+                else {
+                    try {
+                        const maint = Math.max(0, Math.min(100, (inp.burnPerDay / maxDailyPpmAtFull) * 100));
+                        const sd = bandDecision(Object.assign({}, bandIn, { projectedFc: inp.fcNow, avgPerDay: inp.burnPerDay, maintenancePct: maint }));
+                        shadowOut = { pct: roundDutyCyclePct(sd.pct), mode: sd.mode, fcNow: Math.round(inp.fcNow * 100) / 100, burnPerDay: Math.round(inp.burnPerDay * 100) / 100, maintenancePct: Math.round(maint * 10) / 10,
+                            run: new Date(inp.run).toISOString(), fromReadingAt: new Date(inp.fromReading.t).toISOString(), basis: inp.basis };
+                    }
+                    catch (err) { shadowOut = { fallback: `range control with its numbers failed: ${err && err.message}` }; }
+                }
+            }
             rationale.splice(rationaleMark);
             rationale.push(`FC range control: keeping FC between ${band.low} and ${band.high} ppm. ${decision.note}`);
             bandResult = decision;
@@ -1828,6 +1848,7 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     delete inputsUsed.saltDrop;
     delete inputsUsed.superChlorRuns;
     delete inputsUsed.powerEvents;
+    delete inputsUsed.shadow;   // the shadow model's input is recorded in its own log, not in the history's inputs
     delete inputsUsed.faultHours;
     delete inputsUsed.onIntervals;
     delete inputsUsed.storm;
@@ -1843,7 +1864,17 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
         });
     }
 
+    // The shadow model's record: its % beside the applied one, or why its numbers were not used. It is not read by anything that sets the SWG.
+    let shadow: ShadowResult | undefined;
+    if (params.shadow) {
+        const so: Partial<ShadowResult> = shadowOut || { fallback: params.shadow.fallback || (bandResult ? 'it gave no control input' : 'range control is not in use (the target mode, or Away protection)') };
+        shadow = Object.assign({ model: params.shadow.model, at: rightNow.toISOString() }, so, {
+            appliedPct: roundDutyCyclePct(recommendedPctForTarget), appliedMode: bandResult ? bandResult.mode : undefined,
+            builtInFcNow: Math.round(projectedCurrentFc * 100) / 100, builtInBurnPerDay: Math.round(avgPerDay * 100) / 100
+        });
+    }
     return {
+        shadow: shadow,
         currentPct: latestSwg.pct,
         recommendedPct: roundDutyCyclePct(recommendedPct),
         recommendedPctForTarget: roundDutyCyclePct(recommendedPctForTarget),

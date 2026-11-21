@@ -85,4 +85,35 @@ describe('the FC model contract', () => {
         expect(m.latest(T, 'other').version).toBe(1);
         expect(typeof m.label).toBe('string');
     });
+    it('1.1: the control input for SWG Assist\'s shadow model is read from the newest run at or before asOf', async () => {
+        const fs = await import('fs'), path = await import('path');
+        const h = testHost();
+        const T = Date.UTC(2026, 10, 1), H = 3600000;
+        const rows = [
+            { t: T, kind: 'run', run: T, id: 'other', v: 1, from: T - 5 * H, b24: 1.8, points: [[T - 5 * H, 8], [T, 7.5], [T + 2 * H, 7.3]] },
+            { t: T + H, kind: 'run', run: T + H, id: 'other', v: 1, from: T - 5 * H, points: [[T - 5 * H, 8], [T + 4 * H, 7.0]] }
+        ];
+        fs.writeFileSync(path.join(h.dataDir, 'autoSwgBenchFc.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+        (autoSwgBench as any).rowCache.clear();   // the bench keeps its files in memory (it is their only writer)
+        const decl =MODULES.find(x => x.id === 'model.fc.bench')!;
+        expect(decl.version).toBe('1.1');
+        const m: any = decl.impl;
+        expect(m.controlInput(T + H / 2, 'other')).toEqual({ run: T, fromReading: { t: T - 5 * H, fc: 8 }, fcNow: 7.45, burnPerDay: 1.8, horizonHours: 2, basis: 'other v1' });
+        const later = m.controlInput(T + 2 * H, 'other');
+        expect(later.run).toBe(T + H);
+        expect(later.burnPerDay).toBeNaN();               // a run that does not reach a day ahead has no burn: SWG Assist calls it incomplete
+        expect(m.controlInput(T - H, 'other')).toBeUndefined();
+    });
+});
+
+describe('fcAtPoints', () => {
+    it('is straight between the points and undefined outside them', async () => {
+        const { fcAtPoints } = await import('../src/AutoSwgBench');
+        const pts: [number, number][] = [[0, 8], [10, 7], [20, 7]];
+        expect(fcAtPoints(pts, 0)).toBe(8);
+        expect(fcAtPoints(pts, 5)).toBe(7.5);
+        expect(fcAtPoints(pts, 20)).toBe(7);
+        expect(fcAtPoints(pts, 21)).toBeUndefined();
+        expect(fcAtPoints([], 1)).toBeUndefined();
+    });
 });
