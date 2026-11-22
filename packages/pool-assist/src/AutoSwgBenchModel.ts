@@ -269,6 +269,7 @@ export interface BenchSources {
     pump: BenchPumpHour[];
     salt: { t: number; ppm: number }[];
     ph?: { t: number; v: number }[];           // PoolMath's pH tests
+    solarTemp?: { t: number; solar?: number; solarHi?: number; air?: number }[];   // njsPC's solar and air sensors, hourly (t the start of the hour)
 }
 
 // One hour of inputs. `t` is the END of the hour (as the weather log keys its hours). Sunlight is W/m2, the hour's mean.
@@ -290,6 +291,9 @@ export interface BenchHour {
     wind?: number;
     dil?: number;           // the hour's concentration factor from the water balance (rain and added water below 1, evaporation above 1)
     ph?: number;            // the newest PoolMath pH test at or before the hour (held: nothing between tests is modelled, so no look-ahead)
+    solarT?: number;        // the solar sensor (in the sun beside the collectors), the hour's mean and high, and the pool's own air sensor (shaded), F
+    solarTHi?: number;
+    airLocal?: number;
 }
 
 // Liquid chlorine: ppm that `ml` of a `percent` solution adds to `gallons`.
@@ -377,6 +381,13 @@ export function buildHourlyInputs(src: BenchSources, from: number, to: number, g
     }
     for (const x of src.waterTemp || []) { const r = index.get(Math.floor(x.t / HOUR_MS) * HOUR_MS + HOUR_MS); if (r && typeof x.v === 'number') r.temp = x.v; }
     for (const x of src.pump || []) { const r = index.get(Math.floor(x.t / HOUR_MS) * HOUR_MS + HOUR_MS); if (r) r.pumpSec = (r.pumpSec || 0) + x.seconds; }
+    for (const x of src.solarTemp || []) {
+        const r = index.get(Math.floor(x.t / HOUR_MS) * HOUR_MS + HOUR_MS);
+        if (!r) continue;
+        if (typeof x.solar === 'number') r.solarT = x.solar;
+        if (typeof x.solarHi === 'number') r.solarTHi = x.solarHi;
+        if (typeof x.air === 'number') r.airLocal = x.air;
+    }
     // the pH: the newest test at or before the middle of the hour
     const phs = (src.ph || []).filter(p => p && isFinite(p.t) && typeof p.v === 'number' && isFinite(p.v)).sort((a, b) => a.t - b.t);
     if (phs.length) {
@@ -470,7 +481,17 @@ export function cyaFor(v: BenchVariant, src: CyaInput, asOf: number): (t: number
 
 // ---------------------------------------------------------------- variants
 
-export type BenchSunTerm = 'none' | 'station' | 'pool' | 'poolHourHigh' | 'clearPool';
+export type BenchSunTerm = 'none' | 'station' | 'pool' | 'poolHourHigh' | 'clearPool' | 'solarTemp';
+// 'solarTemp': the solar sensor's warmth over the air (the pool's own air sensor, else the station's), never below 0, times SOLAR_TEMP_SCALE so a
+// 5 F excess reads like 500 W/m2. A forecast cannot know the sensor: it uses the forecast sun times SOLAR_F_PER_WM2 (the hourly relation of
+// 2026-10-03 to 11-13, 0.68 F per 100 W/m2 of station sun; a weak one, r 0.37).
+export const SOLAR_TEMP_SCALE = 100;
+export const SOLAR_F_PER_WM2 = 0.0068;
+export function solarExcess(r: BenchHour): number | undefined {
+    const air = typeof r.airLocal === 'number' ? r.airLocal : r.air;
+    if (typeof r.solarT !== 'number' || typeof air !== 'number') return undefined;
+    return Math.max(0, r.solarT - air);
+}
 export interface BenchVariant {
     id: string;                 // stable name; an edit keeps the id and makes a new version
     version: number;
@@ -514,6 +535,10 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     // from the multiple regression on every logged category (2026-11-22, 84 test pairs): sun on the water and pH were the only terms that predicted
     // better out of sample; FC/CYA added nothing beyond the sun. sun-45 drops FC/CYA from sun-cya-45; sun-ph-45 adds the pH term to it.
     { id: 'sun-45', version: 1, kind: 'model', sun: 'pool', fcTerm: 'none', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Pool sun alone, 45-day fit' },
+    // the solar sensor's warmth over the air as the sun term (2026-11-22): a measure of the sun taken at the pool, not at the station. They fall back to
+    // the 14-day average until the sensor log covers enough test pairs in their 45 days.
+    { id: 'solar-45', version: 1, kind: 'model', sun: 'solarTemp', fcTerm: 'none', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Solar sensor alone, 45-day fit' },
+    { id: 'solar-cya-45', version: 1, kind: 'model', sun: 'solarTemp', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Solar sensor x FC/CYA, 45-day fit' },
     { id: 'sun-ph-45', version: 1, kind: 'model', sun: 'pool', fcTerm: 'none', ph: true, fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Pool sun plus pH (the regression), 45-day fit' },
     { id: 'sun-cya-45-dil', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', dilution: true, label: 'Pool sun x FC/CYA plus the water balance, 45-day fit' },
 ];
@@ -538,6 +563,7 @@ export function sunTerm(r: BenchHour, term: BenchSunTerm, forecastClearness?: Fo
         if (h && typeof h.sun === 'number') s = h.sun;
         else if (typeof fc.clearness === 'number') s = r.clear * fc.clearness;
         if (typeof s !== 'number') return r.clear > 20 ? undefined : 0;
+        if (term === 'solarTemp') return s * SOLAR_F_PER_WM2 * SOLAR_TEMP_SCALE;
         return term === 'station' ? s : s * r.frac;
     }
     switch (term) {
@@ -545,6 +571,7 @@ export function sunTerm(r: BenchHour, term: BenchSunTerm, forecastClearness?: Fo
         case 'pool': return typeof r.sun === 'number' ? r.sun * r.frac : undefined;
         case 'poolHourHigh': return typeof r.sunHigh === 'number' ? r.sunHigh * r.frac : undefined;
         case 'clearPool': return r.clear * r.frac * (typeof r.clearness === 'number' ? Math.min(1.2, r.clearness) : 1);
+        case 'solarTemp': { const e = solarExcess(r); return typeof e === 'number' ? e * SOLAR_TEMP_SCALE : undefined; }
     }
     return undefined;
 }

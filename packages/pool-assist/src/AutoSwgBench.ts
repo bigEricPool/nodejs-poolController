@@ -46,7 +46,7 @@ import { abortWork, dataFile, host, isAborting, log as logger, markYield, pause,
 import { modelParameters } from './AutoSwgBenchParams';
 import {
     builtInProjection, chlorinatorSource, forecastSource, HoursSource, poolMathSource, PoolMathSource, pumpSource as pumpHoursSource, saltSource, swgHistorySource,
-    waterLogSource, waterTempSource as waterTempHoursSource, weatherSource as weatherHoursSource
+    solarTempSource, waterLogSource, waterTempSource as waterTempHoursSource, weatherSource as weatherHoursSource
 } from './sources';
 import {
     BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, chlorinePpm,
@@ -175,7 +175,7 @@ export function normalizeVariant(raw: any): BenchVariant | undefined {
     if (kind === 'plain') { num('windowDays', 1, 60); if (!v.windowDays) v.windowDays = 14; }
     if (kind === 'model') {
         num('fitDays', 7, 120); num('ridge', 0, 100); num('minIntervals', 2, 50); num('minGapDays', 0, 3);
-        v.sun = ['none', 'station', 'pool', 'poolHourHigh', 'clearPool'].indexOf(raw.sun) >= 0 ? raw.sun : 'pool';
+        v.sun = ['none', 'station', 'pool', 'poolHourHigh', 'clearPool', 'solarTemp'].indexOf(raw.sun) >= 0 ? raw.sun : 'pool';
         v.fcTerm = raw.fcTerm === 'fc' || raw.fcTerm === 'none' ? raw.fcTerm : 'fcCya';
         v.fcPath = raw.fcPath === 'held' ? 'held' : 'model';
         // not set: CYA held at the last test (how version 1 of the models ran); the switches are only stored when on
@@ -428,7 +428,8 @@ class AutoSwgBench {
             pump: fromSource('pump', pumpSource(), from, to),
             // each day's median at the middle of its 24 hours (daily() dates are the ISO end of each block)
             salt: saltHistory.daily(days).map(d => ({ t: new Date(d.date).getTime() - DAY_MS / 2, ppm: d.median })).filter(d => isFinite(d.t)),
-            ph: chemFromEntries(readPoolMathArchive().entries).ph.map(p => ({ t: p.t, v: p.v }))
+            ph: chemFromEntries(readPoolMathArchive().entries).ph.map(p => ({ t: p.t, v: p.v })),
+            solarTemp: fromSource('solar sensor', hoursFn<any>(solarTempSource()), from - HOUR_MS, to)
         };
     }
 
@@ -1016,7 +1017,7 @@ class AutoSwgBench {
             let gr = gi.next();
             while (!gr.done) { yield; gr = gi.next(); }
             const inp = gr.value;
-            coverage = Object.assign(inputCoverage(inp.rows, now - 14 * DAY_MS, now), { weatherSource: !!weatherSource(), waterTempSource: !!waterTempSource(), pumpSource: !!pumpSource(), place: typeof inp.sources.lat === 'number' });
+            coverage = Object.assign(inputCoverage(inp.rows, now - 14 * DAY_MS, now), { weatherSource: !!weatherSource(), waterTempSource: !!waterTempSource(), pumpSource: !!pumpSource(), solarTempSource: !!solarTempSource(), place: typeof inp.sources.lat === 'number' });
             stabilizer = archivedStabilizerAdditions(inp.gallons).slice(-10).map(a => ({ ts: a.ts.toISOString(), grams: Math.round(a.grams), ppm: Math.round(a.ppm * 10) / 10 }));
         }
         catch (err) { coverage = { error: err && err.message }; }

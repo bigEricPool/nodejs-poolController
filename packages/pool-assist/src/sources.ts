@@ -55,6 +55,7 @@ const hours = <T>(id: string, fn: ((a: number, b: number) => T[]) | undefined) =
 export const weatherSource = () => hours<any>('source.weather.hours', d().weatherHours);
 export const waterTempSource = () => hours<any>('source.waterTemp.hours', d().waterTempHours);
 export const pumpSource = () => hours<any>('source.pump.hours', d().pumpHours);
+export const solarTempSource = () => hours<any>('source.solarTemp.hours', d().sensorHours);
 export const saltSource = () => viaRegistry<SaltSource>('source.salt.daily', () => ({ daily: (days: number) => d().saltDaily(days) }));
 export const swgHistorySource = () => viaRegistry<SwgHistorySource>('source.swg.history', () => ({ records: () => d().swgHistory(), toLocal: (r: any[]) => d().toLocalSwgEntries(r) }));
 export const builtInProjection = () => viaRegistry<BuiltInProjection>('model.fc.swgAssist', () => ({ points: (days: number) => d().projectionPoints(days) }));
@@ -71,7 +72,7 @@ export const forecastSource = () => viaRegistry<ForecastSource>('source.weather.
 // Which sources are available now, for the scoreboard's coverage note.
 export function sourcesAvailable(): { [id: string]: boolean } {
     return {
-        poolMath: !!poolMathSource(), chlorinator: !!chlorinatorSource(), weather: !!weatherSource(), waterTemp: !!waterTempSource(), pump: !!pumpSource(),
+        poolMath: !!poolMathSource(), chlorinator: !!chlorinatorSource(), weather: !!weatherSource(), waterTemp: !!waterTempSource(), pump: !!pumpSource(), solarTemp: !!solarTempSource(),
         salt: !!saltSource(), forecast: !!forecastSource(), waterLog: !!waterLogSource()
     };
 }

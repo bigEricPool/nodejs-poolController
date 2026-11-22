@@ -77,6 +77,8 @@ export interface ChlorinatorConfigSnapshot { id: number; cellLbsPerDay: number; 
 export interface WeatherHourIn { t: number; [k: string]: any; }
 export interface TempHourIn { t: number; v: number; }
 export interface PumpHourIn { t: number; seconds: number; }
+// The solar sensor (in the sun beside the collectors) and the air sensor, an hour: t its start, the means and the solar sensor's high, in F.
+export interface SensorHourIn { t: number; n?: number; solar?: number; solarHi?: number; air?: number; }
 
 // A History panel source (controller/History.ts HistorySource shape).
 export interface PluginHistorySource { id: string; name: string; kinds(): any[]; series(kinds: string[], from: number, to: number): { [kind: string]: any[] }; }
@@ -123,6 +125,7 @@ export interface HostApi {
         weatherHours?: (from: number, to: number) => WeatherHourIn[];
         waterTempHours?: (from: number, to: number) => TempHourIn[];
         pumpHours?: (from: number, to: number) => PumpHourIn[];
+        sensorHours?: (from: number, to: number) => SensorHourIn[];
     };
 
     // njsPC's own functions, so the bench's simulator and credit run the code live control runs (design F11)

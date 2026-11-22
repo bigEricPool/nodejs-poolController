@@ -31,7 +31,7 @@ export const MODULES: CapabilityDecl[] = [
     {
         id: 'model.fc.bench', kind: 'model', version: '1.1', label: 'The bench\'s FC loss models',
         needs: [need('source.poolmath.log'), need('source.chlorinator.log'), need('source.weather.hours', true), need('source.weather.forecast', true),
-            need('source.waterTemp.hours', true), need('source.pump.hours', true), need('source.waterLog', true), need('model.cya', true)],
+            need('source.waterTemp.hours', true), need('source.pump.hours', true), need('source.solarTemp.hours', true), need('source.waterLog', true), need('model.cya', true)],
         // the FC model contract (HostApi FcProjectionModel); `variant` is a variant id, the main one when left out
         impl: {
             label: 'Model Bench (main variant unless one is named)',

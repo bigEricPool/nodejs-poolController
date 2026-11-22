@@ -121,7 +121,7 @@ export const GROUP_LABELS: { [field: string]: string } = {
     sun: 'Sun source', cya: 'CYA between tests', fitDays: 'Days the fit uses', temp: 'Water temperature', rainWash: 'Rain wash-in', dilution: 'Water balance',
     ph: 'pH term', windowDays: 'Averaging window', fcTerm: 'FC term', fcPath: 'FC inside the gap', ridge: 'Ridge strength', minIntervals: 'Fewest intervals to fit', minGapDays: 'Shortest gap'
 };
-const SUN_WORDS: { [k: string]: string } = { none: 'no sun', station: 'station sun', pool: 'pool sun', poolHourHigh: 'pool sun from the hour highs', clearPool: 'clear-sky pool sun' };
+const SUN_WORDS: { [k: string]: string } = { none: 'no sun', station: 'station sun', pool: 'pool sun', poolHourHigh: 'pool sun from the hour highs', clearPool: 'clear-sky pool sun', solarTemp: 'the solar sensor' };
 export function changeText(field: string, from: any, to: any): string {
     const on = (x: boolean, what: string) => x ? `with ${what}` : `without ${what}`;
     switch (field) {

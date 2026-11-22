@@ -33,7 +33,7 @@ describe("njsPC's own capabilities", () => {
     it('registers the sources, the built-in projection and SWG Assist', () => {
         const r = new CapabilityRegistry(0);
         registerNjsCapabilities(r);
-        expect(r.list().map(s => s.id)).toEqual(['source.chlorinator.log', 'source.location', 'source.poolmath.log', 'source.pump.hours', 'source.salt.daily',
+        expect(r.list().map(s => s.id)).toEqual(['source.chlorinator.log', 'source.location', 'source.poolmath.log', 'source.pump.hours', 'source.salt.daily', 'source.solarTemp.hours',
             'source.swg.history', 'source.waterTemp.hours', 'source.weather.hours', 'model.fc.swgAssist', 'controller.swg.assist']);
         expect(r.list().every(s => s.owner === NJSPC_OWNER)).toBe(true);
     });
@@ -50,7 +50,7 @@ describe("njsPC's own capabilities", () => {
         const r = new CapabilityRegistry(0);
         registerNjsCapabilities(r);
         setup.autoSwg.shareCode = 'abc'; m.chlorId = 1; setup.general.location = { latitude: 28.5, longitude: -81.4 };
-        setPoolAssistSources({ weatherHours: () => [{ t: 1 }], waterTempHours: () => [], pumpHours: () => [] });
+        setPoolAssistSources({ weatherHours: () => [{ t: 1 }], waterTempHours: () => [], pumpHours: () => [], sensorHours: () => [] });
         expect(r.list().filter(s => !s.available).map(s => s.id)).toEqual([]);
         expect(r.get('source.weather.hours', '1.0').hours(0, 1)).toEqual([{ t: 1 }]);
         setup.autoSwg.enabled = false;

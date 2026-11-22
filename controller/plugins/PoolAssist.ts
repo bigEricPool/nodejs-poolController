@@ -38,14 +38,14 @@ import { firstChlorinatorId } from '../ChlorinatorLogService';
 import { cellUsageSince, cycleConduction, mergeSwgEntries, pctAtFromHours } from '../ChlorinatorUsage';
 import { bandDecision } from '../SwgAssistBand';
 import { saltHistory } from '../AutoSwgSaltHistory';
-import type { FcProjection, HostApi, ProjectionPoint, PumpHourIn, TempHourIn, WeatherHourIn } from './HostApi';
+import type { FcProjection, HostApi, ProjectionPoint, PumpHourIn, SensorHourIn, TempHourIn, WeatherHourIn } from './HostApi';
 import { PluginHost } from './PluginHost';
 import { capabilities, CapabilityRegistry } from './Registry';
 
 export const POOL_ASSIST = 'pool-assist';
 
 // The three hourly sources web/services/state/State.ts registers at start-up (weather log, water temperature, pump hours).
-const sources: { weatherHours?: (a: number, b: number) => WeatherHourIn[]; waterTempHours?: (a: number, b: number) => TempHourIn[]; pumpHours?: (a: number, b: number) => PumpHourIn[] } = {};
+const sources: { weatherHours?: (a: number, b: number) => WeatherHourIn[]; waterTempHours?: (a: number, b: number) => TempHourIn[]; pumpHours?: (a: number, b: number) => PumpHourIn[]; sensorHours?: (a: number, b: number) => SensorHourIn[] } = {};
 export function setPoolAssistSources(s: typeof sources) { Object.assign(sources, s); }
 
 const num = (x: any) => typeof x === 'number' && isFinite(x) ? x : undefined;
@@ -92,7 +92,8 @@ export function poolAssistNjs(): Pick<HostApi, 'config' | 'data' | 'shared'> {
             saltDaily: (days: number) => saltHistory.daily(days),
             weatherHours: sources.weatherHours,
             waterTempHours: sources.waterTempHours,
-            pumpHours: sources.pumpHours
+            pumpHours: sources.pumpHours,
+            sensorHours: sources.sensorHours
         },
         shared: { cellUsageSince: cellUsageSince, cycleConduction: cycleConduction, pctAtFromHours: pctAtFromHours, mergeSwgEntries: mergeSwgEntries, bandDecision: bandDecision }
     };
@@ -130,6 +131,7 @@ export function registerNjsCapabilities(reg: CapabilityRegistry = capabilities) 
         id: 'source.weather.hours', kind: 'source', version: '1.0', label: 'The weather log, hourly', needs: [{ id: 'source.location', version: '1.0' }],
         ready: () => sources.weatherHours ? true : 'this build has no weather log', impl: { hours: (a: number, b: number) => sources.weatherHours ? sources.weatherHours(a, b) : [] }
     });
+    add({ id: 'source.solarTemp.hours', kind: 'source', version: '1.0', label: 'The solar sensor and the air sensor, hourly', ready: () => sources.sensorHours ? true : 'no solar sensor source', impl: { hours: (a: number, b: number) => sources.sensorHours ? sources.sensorHours(a, b) : [] } });
     add({ id: 'source.waterTemp.hours', kind: 'source', version: '1.0', label: 'The water temperature, hourly', ready: () => sources.waterTempHours ? true : 'no water temperature source', impl: { hours: (a: number, b: number) => sources.waterTempHours ? sources.waterTempHours(a, b) : [] } });
     add({ id: 'source.pump.hours', kind: 'source', version: '1.0', label: 'Pump run time, hourly', ready: () => sources.pumpHours ? true : 'no pump run log', impl: { hours: (a: number, b: number) => sources.pumpHours ? sources.pumpHours(a, b) : [] } });
     add({

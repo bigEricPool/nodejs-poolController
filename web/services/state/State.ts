@@ -71,6 +71,7 @@ export function armWeatherLog(delayMs: number = WEATHER_FIRST_DELAY_MS) {
     weatherTimer.unref();
 }
 import { initPoolAssistRoutes, poolAssistHost, setPoolAssistSources } from "../../../controller/plugins/PoolAssist";
+import { sensorHistory } from "../../../controller/SensorHistory";
 import { tempHistory } from "../../../controller/TempHistory";
 
 // The SWG Assist Model Bench's hourly inputs (the Pool Assist plugin, packages/pool-assist). Each is read only when the bench fits or scores, and a source that
@@ -87,6 +88,8 @@ setPoolAssistSources({ waterTempHours: (from, to) => {
     for (let i = 0; i < r.t.length; i++) if (r.t[i] >= from && r.t[i] < to && typeof r.v[i] === 'number') out.push({ t: r.t[i], v: r.v[i] });
     return out;
 } });
+//   solar sensor the solar sensor (in the sun beside the collectors) and the air sensor, hourly (SensorHistory.ts)
+setPoolAssistSources({ sensorHours: (from, to) => sensorHistory.hours(from, to) });
 setPoolAssistSources({ pumpHours: (from, to) => {
     const byHour = new Map<number, number>();
     for (const h of pumpPower.hours(from, to)) byHour.set(h.t, Math.max(byHour.get(h.t) || 0, Math.min(3600, h.on)));
