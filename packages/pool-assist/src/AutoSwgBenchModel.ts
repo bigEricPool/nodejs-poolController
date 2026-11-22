@@ -291,7 +291,7 @@ export interface BenchHour {
     wind?: number;
     dil?: number;           // the hour's concentration factor from the water balance (rain and added water below 1, evaporation above 1)
     ph?: number;            // the newest PoolMath pH test at or before the hour (held: nothing between tests is modelled, so no look-ahead)
-    solarT?: number;        // the solar sensor (in the sun beside the collectors), the hour's mean and high, and the pool's own air sensor (shaded), F
+    solarT?: number;        // the solar temperature sensor (rooftop air by the collectors), the hour's mean and high, and the pool's own air sensor (shaded), F
     solarTHi?: number;
     airLocal?: number;
 }
@@ -482,7 +482,7 @@ export function cyaFor(v: BenchVariant, src: CyaInput, asOf: number): (t: number
 // ---------------------------------------------------------------- variants
 
 export type BenchSunTerm = 'none' | 'station' | 'pool' | 'poolHourHigh' | 'clearPool' | 'solarTemp';
-// 'solarTemp': the solar sensor's warmth over the air (the pool's own air sensor, else the station's), never below 0, times SOLAR_TEMP_SCALE so a
+// 'solarTemp': the solar temperature sensor's warmth over the air (an indirect sign of sun: a temperature, not a light reading) (the pool's own air sensor, else the station's), never below 0, times SOLAR_TEMP_SCALE so a
 // 5 F excess reads like 500 W/m2. A forecast cannot know the sensor: it uses the forecast sun times SOLAR_F_PER_WM2 (the hourly relation of
 // 2026-10-03 to 11-13, 0.68 F per 100 W/m2 of station sun; a weak one, r 0.37).
 export const SOLAR_TEMP_SCALE = 100;
@@ -535,7 +535,7 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     // from the multiple regression on every logged category (2026-11-22, 84 test pairs): sun on the water and pH were the only terms that predicted
     // better out of sample; FC/CYA added nothing beyond the sun. sun-45 drops FC/CYA from sun-cya-45; sun-ph-45 adds the pH term to it.
     { id: 'sun-45', version: 1, kind: 'model', sun: 'pool', fcTerm: 'none', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Pool sun alone, 45-day fit' },
-    // the solar sensor's warmth over the air as the sun term (2026-11-22): a measure of the sun taken at the pool, not at the station. They fall back to
+    // the solar temperature sensor's warmth over the air as the sun term (2026-11-22): an indirect sign of sun, read at the pool, not at the station. They fall back to
     // the 14-day average until the sensor log covers enough test pairs in their 45 days.
     { id: 'solar-45', version: 1, kind: 'model', sun: 'solarTemp', fcTerm: 'none', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Solar sensor alone, 45-day fit' },
     { id: 'solar-cya-45', version: 1, kind: 'model', sun: 'solarTemp', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Solar sensor x FC/CYA, 45-day fit' },

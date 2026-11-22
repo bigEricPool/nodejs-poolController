@@ -88,7 +88,7 @@ setPoolAssistSources({ waterTempHours: (from, to) => {
     for (let i = 0; i < r.t.length; i++) if (r.t[i] >= from && r.t[i] < to && typeof r.v[i] === 'number') out.push({ t: r.t[i], v: r.v[i] });
     return out;
 } });
-//   solar sensor the solar sensor (in the sun beside the collectors) and the air sensor, hourly (SensorHistory.ts)
+//   solar sensor the solar temperature sensor (rooftop air by the collectors) and the air temperature sensor, hourly (SensorHistory.ts)
 setPoolAssistSources({ sensorHours: (from, to) => sensorHistory.hours(from, to) });
 setPoolAssistSources({ pumpHours: (from, to) => {
     const byHour = new Map<number, number>();

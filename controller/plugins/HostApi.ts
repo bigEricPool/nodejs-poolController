@@ -77,7 +77,7 @@ export interface ChlorinatorConfigSnapshot { id: number; cellLbsPerDay: number; 
 export interface WeatherHourIn { t: number; [k: string]: any; }
 export interface TempHourIn { t: number; v: number; }
 export interface PumpHourIn { t: number; seconds: number; }
-// The solar sensor (in the sun beside the collectors) and the air sensor, an hour: t its start, the means and the solar sensor's high, in F.
+// The solar temperature sensor (rooftop air by the collectors) and the air temperature sensor, an hour: t its start, the means and the solar sensor's high, in F.
 export interface SensorHourIn { t: number; n?: number; solar?: number; solarHi?: number; air?: number; }
 
 // A History panel source (controller/History.ts HistorySource shape).

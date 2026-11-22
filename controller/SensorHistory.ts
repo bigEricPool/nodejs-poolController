@@ -16,8 +16,8 @@ You should have received a copy of the GNU Affero General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-// An hourly record of the solar sensor and the air sensor (state.temps.solar and state.temps.air), for the SWG Assist bench: the solar sensor sits
-// in the sun beside the collectors, so its warmth over the shaded air sensor is a measure of the sun on the roof taken at the pool itself.
+// An hourly record of the solar and air temperature sensors (state.temps.solar and state.temps.air), for the SWG Assist bench: the solar sensor is
+// a temperature sensor in the rooftop air by the collectors, so how much warmer it reads than the shaded air sensor is an indirect sign of sun.
 // State samples them once a minute (State.sampleTemps), the readings of the hour are averaged when the hour is over, and each hour is one line of
 // data/sensorHistoryHourly.jsonl: { t: the hour's start, n: readings, solar: mean, solarHi: highest, air: mean } in F. Kept two years. A reading
 // outside -40 to 200 F (an unplugged sensor reads about -1,931) is left out. The readings of the hour in progress are lost on a restart.
