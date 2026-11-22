@@ -545,13 +545,15 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     { id: 'sun-cya-45-dil', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', dilution: true, label: 'Pool sun x FC/CYA plus the water balance, 45-day fit' },
 ];
 
-// A short name for lists and legends, made from what the model does unless it has one of its own: 'sun x FC/CYA 30d', 'solar 45d', '14-day avg',
-// 'sun x FC/CYA +water 30d'. The fit details (ridge, the fewest intervals, the shortest gap) are left out; the label and the id say more.
-export function shortNameOf(v: BenchVariant): string {
+// A short name for lists and legends, made from how the model calculates unless it has one of its own: 'sun x FC/CYA 30d', 'solar 45d',
+// 'flat avg 14d', 'sun x FC/CYA +water 30d'. The fit details (ridge, the fewest intervals, the shortest gap) are left out; the label and the id say more.
+// SWG Assist's own projection ('live') is a daylight-weighted burn average over SWG Assist's window, `liveDays` (its windowDays setting); a plain
+// model is a flat average (the same burn by day and by night) over its own window.
+export function shortNameOf(v: BenchVariant, liveDays: number = 14): string {
     if (v.short) return v.short;
     const water = v.dilution ? ' +water' : '';
-    if (v.kind === 'live') return 'SWG Assist' + water;
-    if (v.kind === 'plain') return `${v.windowDays || 14}-day avg${water}`;
+    if (v.kind === 'live') return `day-weighted avg${water} ${liveDays}d`;
+    if (v.kind === 'plain') return `flat avg${water} ${v.windowDays || 14}d`;
     const sun: { [k: string]: string } = { pool: 'sun', station: 'station sun', poolHourHigh: 'hour-high sun', clearPool: 'clear-sky sun', solarTemp: 'solar', none: 'no sun' };
     let s = sun[v.sun || 'pool'] || String(v.sun);
     if (v.fcTerm === 'fc') s += ' x FC';

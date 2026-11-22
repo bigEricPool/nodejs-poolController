@@ -175,6 +175,38 @@ export function liveProjection(m: DayModel, fc: SimReading[], sw: SimSwg[], adds
     return { projected: last.fc + weight * (gen - avg * m.dayEq(last.t, asOf)) + added(last.t, asOf), avg: avg, elDays: el, lastT: last.t, lastV: last.fc };
 }
 
+// The day models of the local dates, made once each (sunrise and sunset at lat, lon), for the daylight-weighted day equivalents.
+export function dayModels(lat: number, lon: number): (t: number) => DayModel {
+    const cache = new Map<string, DayModel>();
+    return (t: number) => {
+        const key = localDayKey(t);
+        let m = cache.get(key);
+        if (!m) { const d = new Date(t); const s = sunMinutes(d.getFullYear(), d.getMonth(), d.getDate(), lat, lon); m = new DayModel(s.sr, s.ss, s.sr); cache.set(key, m); }
+        return m;
+    };
+}
+// SWG Assist's projection (model a) hour by hour from the reading (t1, f1) to t2, for the History line of its logged FC projections: the reading
+// moved on by `weight` x (the cell's chlorine less `avg`, the burn average of liveProjection, per daylight-weighted day), and the liquid chlorine at
+// full weight. The chlorine is the hourly rows' (the cell's logged output; ahead of now the rows carry the last day's on), not % x run window.
+// With `dilAt` (the water balance) an hour's dilution is taken off and `avgDil`, the dilution a day the burn average already holds, given back.
+export function livePath(rows: BenchHour[], dayModelAt: (t: number) => DayModel, avg: number, weight: number, adds: { t: number; ppm: number }[], t1: number, f1: number, t2: number,
+    dilAt: ((i: number) => number | undefined) | undefined, avgDil: number, trace: (t: number, fc: number) => void): number {
+    let fc = f1;
+    for (let i = firstRowAfter(rows, t1); i < rows.length && rows[i].t - HOUR_MS < t2; i++) {
+        const r = rows[i];
+        const a = Math.max(r.t - HOUR_MS, t1), b = Math.min(r.t, t2);
+        const part = (b - a) / HOUR_MS;
+        if (!(part > 0)) continue;
+        const liquid = adds.reduce((s, x) => s + (x.t > a && x.t <= b ? x.ppm : 0), 0);
+        const cell = Math.max(0, r.gen * part - liquid);
+        let step = weight * (cell - avg * dayModelAt(a).dayEq(a, b)) + liquid;
+        if (dilAt) { const d = dilAt(i); if (typeof d === 'number') step -= Math.max(0, fc) * (1 - d) * part; step += avgDil * part / 24; }
+        fc = Math.max(0, fc + step);
+        trace(b, fc);
+    }
+    return fc;
+}
+
 // ---------------------------------------------------------------- test rhythms
 
 function gauss(rnd: () => number): number {

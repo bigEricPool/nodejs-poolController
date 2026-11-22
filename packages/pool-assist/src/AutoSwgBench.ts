@@ -65,7 +65,7 @@ import {
     fitPh, normalizeChemSettings, PH_VARIANTS, PhClockIndex, PhFit, phPairs, projectPh, saltAt, scorePhTest, settleAt, taAt, tempAt
 } from './AutoSwgBenchChem';
 import {
-    buildCalendar, DEFAULT_SIM_SETTINGS, fitModelPlant, liveProjector, modelProjector, outcome, plainProjector, Projector, SimData, SimOutcome, SimRhythm, SimSettings,
+    buildCalendar, dayModels, DEFAULT_SIM_SETTINGS, fitModelPlant, liveProjection, livePath, liveProjector, modelProjector, outcome, plainProjector, Projector, SimData, SimOutcome, SimRhythm, SimSettings,
     simulate, summarizeOutcomes, testsFor
 } from './AutoSwgBenchSim';
 import { CompareSeries, oneChange, SAME_TESTS_MIN_SHARE, sameTests, VERDICT_MIN_N, VERDICT_P } from './AutoSwgBenchCompare';
@@ -651,8 +651,26 @@ class AutoSwgBench {
         }
         catch (err) { this.lastError = err && err.message; logger.warn(`SWG Assist bench: the check failed: ${err && err.message}`); }
     }
-    // The variants whose projections are logged for the History panel: the models (they use the sun) and any with the water balance.
-    public fcVariants(): BenchVariant[] { return this.getSettings().variants.filter(v => !v.retired && v.kind !== 'live' && (v.kind === 'model' || v.dilution)); }
+    // The variants whose projections are logged for the History panel: every one not retired (SWG Assist's own projection, the plain averages and
+    // the models, with and without the water balance).
+    public fcVariants(): BenchVariant[] { return this.getSettings().variants.filter(v => !v.retired); }
+    // SWG Assist's burn window (its windowDays setting), for the short name of its projection.
+    public liveWindowDays(): number { return liveWindowDays(); }
+    // What SWG Assist's projection (model a) uses at a check, as the bench ports it (liveProjection, checked against the app by the 2026-11-04
+    // work): its burn average over its window and its weight, the day models, the liquid chlorine, and the dilution a day its average holds.
+    // Undefined without the pool's location or a burn average.
+    private liveBurn(inp: ReturnType<AutoSwgBench['gatherInputs']>, now: number) {
+        const loc: any = host().config.location();
+        if (!loc || typeof loc.latitude !== 'number' || typeof loc.longitude !== 'number') return undefined;
+        const ss = simSettingsFrom(host().config.autoSwg());
+        const dm = dayModels(loc.latitude, loc.longitude);
+        const adds = inp.sources.chlorine.map(c => ({ t: c.ts, ppm: c.ppm }));
+        const sw = inp.sources.swgEntries.map(e => ({ t: e.ts, ppmPerDay: e.ppmPerDay, hrs: e.hrs, pct: e.pct }));
+        const r = liveProjection(dm(now), inp.readings.map(x => ({ t: x.t, fc: x.fc })), sw, adds, now, ss.windowDays, ss.projectionWeight);
+        if (!r) return undefined;
+        const gross = plainRate(inp.intervals, now, 14), net = plainRate(inp.intervals, now, 14, iv => intervalDilution(iv, inp.rows));
+        return { avg: r.avg, weight: ss.projectionWeight, dm: dm, adds: adds, avgDil: typeof gross === 'number' && typeof net === 'number' ? gross - net : 0 };
+    }
     // Each such variant's FC from the last reading through the check and FC_AHEAD_DAYS ahead, with the fits just frozen, appended to FC_RUNS_FILE.
     private fcTrimmedAt = 0;
     private fcProjections(inp: ReturnType<AutoSwgBench['gatherInputs']>, fits: BenchFitRow[], now: number) {
@@ -665,15 +683,24 @@ class AutoSwgBench {
         let seen = last.t;
         for (const r of inp.rows) { if (r.t > now) break; if (r.t > last.t && (typeof r.sun === 'number' || !(r.clear > 20))) seen = r.t; }
         const out: any[] = [];
+        let live: ReturnType<AutoSwgBench['liveBurn']> | undefined, liveTried = false;
         for (const v of this.fcVariants()) {
-            const fr = fits.find(f => f.id === v.id && f.v === v.version);
-            if (!fr || !fr.fit) continue;
+            if (v.kind === 'live' && !liveTried) { liveTried = true; live = this.liveBurn(inp, now); }
+            const c = v.kind === 'live' ? recentClearness(inp.rows, now) : undefined;
+            const fr: BenchFitRow | undefined = v.kind === 'live' ? (live ? Object.assign({ t: now, id: v.id, v: v.version }, typeof c === 'number' ? { clearness: Math.round(c * 1000) / 1000 } : {}) : undefined)
+                : fits.find(f => f.id === v.id && f.v === v.version);
+            if (!fr || (v.kind !== 'live' && !fr.fit)) continue;
             const pts: [number, number][] = [[last.t, last.fc]];
             const trace = (t: number, fc: number) => { pts.push([t, Math.round(fc * 100) / 100]); };
             const fcst = this.forecastAt(inp, fr);
             const fhours = fcst && fcst.hours;
             const dilAhead = (i: number) => { const h = fhours ? fhours.get(rows[i].t) : undefined; return h ? h.dil : undefined; };
-            if (v.kind === 'plain' || fr.fit.fallback) {
+            if (v.kind === 'live') {
+                const dil = (i: number) => rows[i].dil;
+                const fcNow = livePath(rows, live!.dm, live!.avg, live!.weight, live!.adds, last.t, last.fc, now, v.dilution ? dil : undefined, live!.avgDil, trace);
+                livePath(rows, live!.dm, live!.avg, live!.weight, [], now, fcNow, ahead, v.dilution ? dilAhead : undefined, live!.avgDil, trace);
+            }
+            else if (v.kind === 'plain' || fr.fit.fallback) {
                 const rate = fr.fit.b;
                 const fcNow = plainPath(v, rate, rows, last.t, last.fc, now, i => rows[i].dil, trace);
                 plainPath(v, rate, rows, now, fcNow, ahead, dilAhead, trace);
@@ -1001,7 +1028,7 @@ class AutoSwgBench {
             const fair = liveNext.filter(r => !flagsOf(r).length);
             const ownBand = fair.length >= 5 ? scoreSummary(fair.slice(-30)).halfWidth90 : undefined;
             return {
-                id: v.id, version: v.version, label: v.label, tag: v.tag, short: shortNameOf(v), kind: v.kind, retired: v.retired === true,
+                id: v.id, version: v.version, label: v.label, tag: v.tag, short: shortNameOf(v, liveWindowDays()), kind: v.kind, retired: v.retired === true,
                 live: { last90: block(pick(false, 'next', headMode, 90)), all: block(liveNext), forecast: block(pick(false, 'next', 'forecast')), skip: block(pick(false, 'skip', headMode), false) },
                 replay: { next: block(pick(true, 'next', headMode)), forecast: block(pick(true, 'next', 'forecast')), skip: block(pick(true, 'skip', headMode), false) },
                 // the revised hindcast (tuning only): the live rows that have one, scored with the corrected CYA path
@@ -1439,6 +1466,9 @@ export function lastCheckBefore(t: number): number {
     }
     return t - DAY_MS;
 }
+
+// SWG Assist's burn window (its windowDays setting), for the short name of its projection (model a).
+function liveWindowDays(): number { try { return simSettingsFrom(host().config.autoSwg()).windowDays; } catch (err) { return DEFAULT_SIM_SETTINGS.windowDays; } }
 
 // The simulator's range-control settings from SWG Assist's settings (the defaults where one is not set).
 export function simSettingsFrom(cfg: any, runWindow?: 'sun' | 'sunOffset'): SimSettings {

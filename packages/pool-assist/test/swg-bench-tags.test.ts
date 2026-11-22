@@ -7,9 +7,10 @@ vi.mock('../../../logger/Logger', () => ({ logger: { error: () => {}, warn: () =
 import * as fs from 'fs';
 import * as path from 'path';
 import { autoSwgBench, normalizeVariant } from '../src/AutoSwgBench';
-import { testHost } from './helpers/setup';
+import { makeTestHost, testHost } from './helpers/setup';
 import { fcLineName } from '../src/AutoSwgBenchHistorySource';
-import { assignTags, BenchVariant, DEFAULT_VARIANTS, shortNameOf, VARIANT_TAGS } from '../src/AutoSwgBenchModel';
+import { assignTags, BenchVariant, DAY_MS, DEFAULT_VARIANTS, shortNameOf, VARIANT_TAGS } from '../src/AutoSwgBenchModel';
+import { dayModels, livePath } from '../src/AutoSwgBenchSim';
 
 const m = (id: string, tag?: string): BenchVariant => Object.assign({ id, version: 1, kind: 'plain', windowDays: 14 } as BenchVariant, tag ? { tag } : {});
 
@@ -91,7 +92,7 @@ describe('short names', () => {
     it('are made from what each default model does, all different', () => {
         const names = DEFAULT_VARIANTS.map(v => [v.id, shortNameOf(v)]);
         expect(Object.fromEntries(names)).toMatchObject({
-            'live': 'SWG Assist', 'plain14': '14-day avg', 'live-dil': 'SWG Assist +water', 'plain14-dil': '14-day avg +water',
+            'live': 'day-weighted avg 14d', 'plain14': 'flat avg 14d', 'plain7': 'flat avg 7d', 'live-dil': 'day-weighted avg +water 14d', 'plain14-dil': 'flat avg +water 14d',
             'sun-cya-30': 'sun x FC/CYA 30d', 'sun-cya-30-heldCYA': 'sun x FC/CYA held CYA 30d', 'sun-cya-30-station': 'station sun x FC/CYA 30d',
             'sun-cya-30-temp': 'sun x FC/CYA x temp 30d', 'sun-cya-30-rainwash': 'sun x FC/CYA +rain 30d', 'sun-cya-30-dil': 'sun x FC/CYA +water 30d',
             'sun-45': 'sun 45d', 'solar-45': 'solar 45d', 'solar-cya-45': 'solar x FC/CYA 45d', 'sun-ph-45': 'sun +pH 45d'
@@ -113,6 +114,59 @@ describe('short names', () => {
         assignTags(vs);
         expect(fcLineName(vs.find(v => v.id === 'sun-cya-30'))).toBe('Bench FC d: sun x FC/CYA 30d');
         expect(fcLineName(vs.find(v => v.id === 'sun-45'))).toBe('Bench FC o: sun 45d');
-        expect(fcLineName({ id: 'x', version: 1, kind: 'plain', windowDays: 7 })).toBe('Bench FC 7-day avg');
+        expect(fcLineName({ id: 'x', version: 1, kind: 'plain', windowDays: 7 })).toBe('Bench FC flat avg 7d');
+        expect(fcLineName(vs.find(v => v.id === 'live'), 21)).toBe('Bench FC a: day-weighted avg 21d');
+    });
+    it("every model not retired logs its FC projections, SWG Assist's own and the plain averages too", () => {
+        testHost();
+        (autoSwgBench as any).settings = undefined;
+        const ids = autoSwgBench.fcVariants().map(v => v.id);
+        expect(ids).toEqual(expect.arrayContaining(['live', 'plain14', 'plain7', 'live-dil', 'sun-cya-30']));
+        (autoSwgBench as any).settings = undefined;
+    });
+    it("model a's path: the reading moved on by the weight x (the cell's chlorine less the burn per day equivalent), liquid chlorine at full weight", () => {
+        const t0 = new Date(2026, 10, 20, 0, 0).getTime();
+        const rows = Array.from({ length: 48 }, (_, k) => ({ t: t0 + (k + 1) * 3600000, gen: k === 30 ? 1.25 : 0.25, genFrom: 'log', frac: 1, clear: 0 } as any));
+        const dm = dayModels(28.5, -81.5);
+        const pts: [number, number][] = [];
+        const end = livePath(rows, dm, 3, 0.65, [{ t: t0 + 30.5 * 3600000, ppm: 1 }], t0, 8, t0 + 48 * 3600000, undefined, 0, (t, fc) => pts.push([t, fc]));
+        const de = dm(t0).dayEq(t0, t0 + DAY_MS) + dm(t0 + DAY_MS).dayEq(t0 + DAY_MS, t0 + 2 * DAY_MS);
+        expect(end).toBeCloseTo(8 + 0.65 * (48 * 0.25 - 3 * de) + 1, 6);
+        expect(pts.length).toBe(48);
+        // the water balance: an hour at 0.99 takes 1% of FC off, the average's own dilution is given back
+        const wet = livePath(rows.slice(0, 1), dm, 0, 1, [], t0, 8, t0 + 3600000, () => 0.99, 0.24, () => {});
+        expect(wet).toBeCloseTo(8 + 0.25 - 0.08 + 0.01, 6);
+    });
+});
+
+describe('the logged FC projections of SWG Assist and the plain averages', () => {
+    it('a check logs a run for a, b, c, l and m from the last reading through 3 days ahead', () => {
+        const base = makeTestHost();
+        testHost({ config: Object.assign({}, base.config, { location: () => ({ latitude: 28.5, longitude: -81.5 }), autoSwg: () => ({ gallons: 0, swgLbsPerDay: 0, shareCode: false, windowDays: 14, projectionWeight: 0.65 }) }) });
+        (autoSwgBench as any).settings = undefined;
+        const H = 3600000, T0 = new Date(2026, 9, 20).getTime();
+        const readings = Array.from({ length: 12 }, (_, k) => ({ t: T0 + k * 2 * DAY_MS + 9 * H, fc: k % 2 ? 7 : 8.5 }));
+        const now = readings[readings.length - 1].t + 13 * H;
+        const rows: any[] = [];
+        for (let t = T0 + H; t <= now; t += H) { const h = new Date(t).getHours(); rows.push({ t: t, gen: h > 8 && h <= 18 ? 0.12 : 0, genFrom: 'log', frac: 1, clear: 0 }); }
+        const genBetween = (a: number, b: number) => rows.filter(r => r.t > a && r.t <= b).reduce((s, r) => s + r.gen, 0);
+        const intervals = readings.slice(1).map((r, k) => ({ t1: readings[k].t, f1: readings[k].fc, t2: r.t, f2: r.fc, gen: genBetween(readings[k].t, r.t) }));
+        const inp: any = { readings: readings, rows: rows, intervals: intervals, cyaSrc: [], gallons: 0,
+            sources: { chlorine: [], swgEntries: [{ ts: T0, ppmPerDay: 1.2, hrs: 10, pct: 50 }] } };
+        const vs = autoSwgBench.getSettings().variants;
+        const fits = vs.filter(v => v.kind === 'plain').map(v => (autoSwgBench as any).fitAt(v, inp, now, false)).filter((x: any) => x);
+        (autoSwgBench as any).fcProjections(inp, fits, now);
+        const last = readings[readings.length - 1];
+        for (const id of ['live', 'plain14', 'plain7', 'live-dil', 'plain14-dil']) {
+            const runs = autoSwgBench.fcRuns(id, now - DAY_MS, now + DAY_MS);
+            expect(runs.length, id).toBe(1);
+            const pts = runs[0].points;
+            expect(pts[0], id).toEqual([last.t, last.fc]);
+            expect(pts[pts.length - 1][0], id).toBe(now + 3 * DAY_MS);
+            expect(typeof runs[0].b24, id).toBe('number');
+        }
+        // the models have no fit here, so they log nothing
+        expect(autoSwgBench.fcRuns('sun-cya-30', now - DAY_MS, now + DAY_MS).length).toBe(0);
+        (autoSwgBench as any).settings = undefined;
     });
 });

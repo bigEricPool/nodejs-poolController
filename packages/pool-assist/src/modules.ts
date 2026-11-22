@@ -36,7 +36,7 @@ export const MODULES: CapabilityDecl[] = [
         // the FC model contract (HostApi FcProjectionModel); `variant` is a variant id, the main one when left out
         impl: {
             label: 'Model Bench (main variant unless one is named)',
-            variants: () => autoSwgBench.fcVariants().map(v => ({ id: v.id, version: v.version, label: v.label, tag: v.tag, short: shortNameOf(v) })),
+            variants: () => autoSwgBench.fcVariants().map(v => ({ id: v.id, version: v.version, label: v.label, tag: v.tag, short: shortNameOf(v, autoSwgBench.liveWindowDays()) })),
             runs: (from: number, to: number, variant?: string) => autoSwgBench.projectionRunsOf(from, to, variant),
             latest: (asOf: number = Date.now(), variant?: string) => autoSwgBench.projectionRunsOf(asOf - 10 * 86400000, asOf, variant).slice(-1)[0],
             // 1.1: SWG Assist's shadow model reads this (design section 15)
