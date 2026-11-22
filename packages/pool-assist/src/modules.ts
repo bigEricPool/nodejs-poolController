@@ -15,6 +15,7 @@ import type { CapabilityDecl, CapabilityStatus } from '../../../controller/plugi
 import { host } from './host';
 import { autoSwgBench } from './AutoSwgBench';
 import { FORECAST_IMPL, WATER_LOG_IMPL } from './sources';
+import { shortNameOf } from './AutoSwgBenchModel';
 
 const need = (id: string, optional?: boolean) => ({ id: id, version: '1.0', optional: optional });
 
@@ -35,7 +36,7 @@ export const MODULES: CapabilityDecl[] = [
         // the FC model contract (HostApi FcProjectionModel); `variant` is a variant id, the main one when left out
         impl: {
             label: 'Model Bench (main variant unless one is named)',
-            variants: () => autoSwgBench.fcVariants().map(v => ({ id: v.id, version: v.version, label: v.label })),
+            variants: () => autoSwgBench.fcVariants().map(v => ({ id: v.id, version: v.version, label: v.label, tag: v.tag, short: shortNameOf(v) })),
             runs: (from: number, to: number, variant?: string) => autoSwgBench.projectionRunsOf(from, to, variant),
             latest: (asOf: number = Date.now(), variant?: string) => autoSwgBench.projectionRunsOf(asOf - 10 * 86400000, asOf, variant).slice(-1)[0],
             // 1.1: SWG Assist's shadow model reads this (design section 15)

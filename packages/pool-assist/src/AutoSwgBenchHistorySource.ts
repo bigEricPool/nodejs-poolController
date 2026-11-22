@@ -34,6 +34,7 @@ import { host, log as logger } from './host';
 // the bench is loaded when the source is first asked, so the pure helpers below can be tested on their own
 const bench = (): any => require('./AutoSwgBench').autoSwgBench;
 import { pathSamples } from './AutoSwgBenchCya';
+import { shortNameOf } from './AutoSwgBenchModel';
 
 type Style = 'line' | 'band' | 'steps' | 'dots' | 'markers';
 export interface BenchHistoryKind { kind: string; name: string; unit: string; group: string; style: Style; future?: boolean; view?: string; }
@@ -76,6 +77,8 @@ export function fcRunPoints(runs: any[], from: number, to: number): BenchHistory
     return out;
 }
 
+// The History line of a model's logged FC projections: its letter and short name ('Bench FC d: sun x FC/CYA 30d').
+export function fcLineName(v: any): string { return `Bench FC ${v.tag ? v.tag + ': ' : ''}${shortNameOf(v)}`; }
 export const benchHistorySource = {
     id: 'swgBench', name: 'SWG Assist Model Bench',
     kinds(): BenchHistoryKind[] {
@@ -89,7 +92,7 @@ export const benchHistorySource = {
             { kind: 'taPath', name: 'TA Between Tests', unit: 'ppm', group: GROUP, style: 'line', future: true, view: 'TA' },
             { kind: 'cyaPath', name: 'CYA Path', unit: 'ppm', group: GROUP, style: 'line', future: true, view: 'CYA' }
         ];
-        return fixed.concat(bench().fcVariants().map((v: any): BenchHistoryKind => ({ kind: `fc:${v.id}`, name: `Bench FC: ${v.label || v.id}`, unit: "ppm", group: "fc", style: "line", future: true, view: "FC" })));
+        return fixed.concat(bench().fcVariants().map((v: any): BenchHistoryKind => ({ kind: `fc:${v.id}`, name: fcLineName(v), unit: "ppm", group: "fc", style: "line", future: true, view: "FC" })));
     },
     series(kinds: string[], from: number, to: number): { [kind: string]: BenchHistoryPoint[] } {
         const out: { [kind: string]: BenchHistoryPoint[] } = {};

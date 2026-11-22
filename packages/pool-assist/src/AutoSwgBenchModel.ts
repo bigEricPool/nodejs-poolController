@@ -496,6 +496,7 @@ export interface BenchVariant {
     id: string;                 // stable name; an edit keeps the id and makes a new version
     version: number;
     label?: string;
+    short?: string;             // a short name of your own for lists and legends (24 characters); not set: shortNameOf makes one from the settings
     tag?: string;               // a one-character name to refer to the model by ('a', 'b', ...), given once and never changed or used again (assignTags)
     retired?: boolean;
     kind: 'live' | 'plain' | 'model';
@@ -543,6 +544,25 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     { id: 'sun-ph-45', version: 1, kind: 'model', sun: 'pool', fcTerm: 'none', ph: true, fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Pool sun plus pH (the regression), 45-day fit' },
     { id: 'sun-cya-45-dil', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', dilution: true, label: 'Pool sun x FC/CYA plus the water balance, 45-day fit' },
 ];
+
+// A short name for lists and legends, made from what the model does unless it has one of its own: 'sun x FC/CYA 30d', 'solar 45d', '14-day avg',
+// 'sun x FC/CYA +water 30d'. The fit details (ridge, the fewest intervals, the shortest gap) are left out; the label and the id say more.
+export function shortNameOf(v: BenchVariant): string {
+    if (v.short) return v.short;
+    const water = v.dilution ? ' +water' : '';
+    if (v.kind === 'live') return 'SWG Assist' + water;
+    if (v.kind === 'plain') return `${v.windowDays || 14}-day avg${water}`;
+    const sun: { [k: string]: string } = { pool: 'sun', station: 'station sun', poolHourHigh: 'hour-high sun', clearPool: 'clear-sky sun', solarTemp: 'solar', none: 'no sun' };
+    let s = sun[v.sun || 'pool'] || String(v.sun);
+    if (v.fcTerm === 'fc') s += ' x FC';
+    else if (v.fcTerm !== 'none') s += ' x FC/CYA';
+    if (v.temp) s += ' x temp';
+    if (v.rainWash) s += ' +rain';
+    if (v.ph) s += ' +pH';
+    if (v.cya !== 'path') s += ' held CYA';
+    if (v.fcPath === 'held') s += ' held FC';
+    return `${s}${water} ${v.fitDays || 30}d`;
+}
 
 // The one-character names of the models, in the order they are given: a to z, then A to Z, then 0 to 9.
 export const VARIANT_TAGS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';

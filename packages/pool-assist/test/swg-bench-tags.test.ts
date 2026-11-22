@@ -8,7 +8,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { autoSwgBench, normalizeVariant } from '../src/AutoSwgBench';
 import { testHost } from './helpers/setup';
-import { assignTags, BenchVariant, DEFAULT_VARIANTS, VARIANT_TAGS } from '../src/AutoSwgBenchModel';
+import { fcLineName } from '../src/AutoSwgBenchHistorySource';
+import { assignTags, BenchVariant, DEFAULT_VARIANTS, shortNameOf, VARIANT_TAGS } from '../src/AutoSwgBenchModel';
 
 const m = (id: string, tag?: string): BenchVariant => Object.assign({ id, version: 1, kind: 'plain', windowDays: 14 } as BenchVariant, tag ? { tag } : {});
 
@@ -83,5 +84,35 @@ describe('the bench settings keep the tags', () => {
         expect(autoSwgBench.getSettings().variants[0].tag).toBe('a');
         expect(fs.existsSync(path.join(h.dataDir, 'autoSwgBench.json'))).toBe(false);
         fresh();
+    });
+});
+
+describe('short names', () => {
+    it('are made from what each default model does, all different', () => {
+        const names = DEFAULT_VARIANTS.map(v => [v.id, shortNameOf(v)]);
+        expect(Object.fromEntries(names)).toMatchObject({
+            'live': 'SWG Assist', 'plain14': '14-day avg', 'live-dil': 'SWG Assist +water', 'plain14-dil': '14-day avg +water',
+            'sun-cya-30': 'sun x FC/CYA 30d', 'sun-cya-30-heldCYA': 'sun x FC/CYA held CYA 30d', 'sun-cya-30-station': 'station sun x FC/CYA 30d',
+            'sun-cya-30-temp': 'sun x FC/CYA x temp 30d', 'sun-cya-30-rainwash': 'sun x FC/CYA +rain 30d', 'sun-cya-30-dil': 'sun x FC/CYA +water 30d',
+            'sun-45': 'sun 45d', 'solar-45': 'solar 45d', 'solar-cya-45': 'solar x FC/CYA 45d', 'sun-ph-45': 'sun +pH 45d'
+        });
+        expect(new Set(names.map(n => n[1])).size).toBe(names.length);
+    });
+    it('a short name of its own wins, and changing it is not a new version', () => {
+        expect(shortNameOf(Object.assign({}, DEFAULT_VARIANTS[3], { short: 'main' }))).toBe('main');
+        expect(normalizeVariant({ id: 'x', kind: 'plain', short: '  ' + 'y'.repeat(30) })!.short).toBe('y'.repeat(24));
+        testHost();
+        (autoSwgBench as any).settings = undefined;
+        const before = autoSwgBench.getSettings().variants.find(v => v.id === 'sun-45')!;
+        const after = autoSwgBench.putSettings({ variants: [Object.assign({}, before, { short: 'best so far' })] }).variants.find(v => v.id === 'sun-45')!;
+        expect([after.version, after.short, after.tag]).toEqual([before.version, 'best so far', before.tag]);
+        (autoSwgBench as any).settings = undefined;
+    });
+    it('the History lines of the logged FC projections are named by letter and short name', () => {
+        const vs = DEFAULT_VARIANTS.map(v => Object.assign({}, v));
+        assignTags(vs);
+        expect(fcLineName(vs.find(v => v.id === 'sun-cya-30'))).toBe('Bench FC d: sun x FC/CYA 30d');
+        expect(fcLineName(vs.find(v => v.id === 'sun-45'))).toBe('Bench FC o: sun 45d');
+        expect(fcLineName({ id: 'x', version: 1, kind: 'plain', windowDays: 7 })).toBe('Bench FC 7-day avg');
     });
 });

@@ -52,7 +52,7 @@ import {
     BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, chlorinePpm,
     assignTags, CyaSource, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, InputStarts, inputStarts,
     Interval, intervalsFrom, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
-    ScoringSettings, scoreSummary, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, plainPath, VARIANT_TAGS, warmSun
+    ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, plainPath, VARIANT_TAGS, warmSun
 } from './AutoSwgBenchModel';
 import { balanceFactor, meanDepthInches, normalizeWaterSettings, WaterBalance, waterLog, WaterSettings } from './AutoSwgBenchWater';
 import { forecastFor, waterTempBefore } from './AutoSwgBenchForecast';
@@ -160,7 +160,11 @@ export function fcAtPoints(pts: [number, number][], t: number): number | undefin
 const FC_RUNS_FILE = 'autoSwgBenchFc.jsonl', FC_AHEAD_DAYS = 3, FC_KEEP_DAYS = 120, FC_MAX_READING_AGE_DAYS = 10;
 
 function sameDefinition(a: BenchVariant, b: BenchVariant): boolean {
-    const strip = (v: BenchVariant) => JSON.stringify(Object.assign({}, v, { version: 0, label: undefined, tag: undefined, retired: undefined }));
+    // both read the same way and their keys in one order, so a default (written in its own order) and its edited copy compare alike
+    const strip = (v: BenchVariant) => {
+        const n: any = Object.assign({}, normalizeVariant(v) || v, { version: 0, label: undefined, short: undefined, tag: undefined, retired: undefined });
+        return JSON.stringify(Object.keys(n).sort().reduce((o: any, k) => { o[k] = n[k]; return o; }, {}));
+    };
     return strip(a) === strip(b);
 }
 
@@ -170,6 +174,7 @@ export function normalizeVariant(raw: any): BenchVariant | undefined {
     if (!kind) return undefined;
     const v: BenchVariant = { id: raw.id, version: Number(raw.version) > 0 ? Math.floor(Number(raw.version)) : 1, kind: kind };
     if (typeof raw.label === 'string') v.label = raw.label.slice(0, 80);
+    if (typeof raw.short === 'string' && raw.short.trim()) v.short = raw.short.trim().slice(0, 24);
     if (typeof raw.tag === 'string' && raw.tag.length === 1 && VARIANT_TAGS.indexOf(raw.tag) >= 0) v.tag = raw.tag;
     if (raw.retired === true) v.retired = true;
     const num = (k: string, lo: number, hi: number) => { const x = Number(raw[k]); if (raw[k] !== undefined && raw[k] !== null && isFinite(x)) (v as any)[k] = Math.max(lo, Math.min(hi, x)); };
@@ -996,7 +1001,7 @@ class AutoSwgBench {
             const fair = liveNext.filter(r => !flagsOf(r).length);
             const ownBand = fair.length >= 5 ? scoreSummary(fair.slice(-30)).halfWidth90 : undefined;
             return {
-                id: v.id, version: v.version, label: v.label, tag: v.tag, kind: v.kind, retired: v.retired === true,
+                id: v.id, version: v.version, label: v.label, tag: v.tag, short: shortNameOf(v), kind: v.kind, retired: v.retired === true,
                 live: { last90: block(pick(false, 'next', headMode, 90)), all: block(liveNext), forecast: block(pick(false, 'next', 'forecast')), skip: block(pick(false, 'skip', headMode), false) },
                 replay: { next: block(pick(true, 'next', headMode)), forecast: block(pick(true, 'next', 'forecast')), skip: block(pick(true, 'skip', headMode), false) },
                 // the revised hindcast (tuning only): the live rows that have one, scored with the corrected CYA path
