@@ -68,6 +68,7 @@ import {
     buildCalendar, DEFAULT_SIM_SETTINGS, fitModelPlant, liveProjector, modelProjector, outcome, plainProjector, Projector, SimData, SimOutcome, SimRhythm, SimSettings,
     simulate, summarizeOutcomes, testsFor
 } from './AutoSwgBenchSim';
+import { CompareSeries, oneChange, SAME_TESTS_MIN_SHARE, sameTests, VERDICT_MIN_N, VERDICT_P } from './AutoSwgBenchCompare';
 import type { CycleContext, SwgEntry } from '../../../controller/ChlorinatorUsage';
 import type { ControlInput, FcProjection } from '../../../controller/plugins/HostApi';
 import type { ChlorinatorOutputHour } from '../../../controller/ChlorinatorLog';
@@ -994,6 +995,19 @@ class AutoSwgBench {
                 lastMisses: liveNext.slice(-10).map(r => { const f = flagsOf(r); return { t: new Date(r.t).toISOString(), test: r.test, proj: r.proj, miss: r.miss, days: r.days, flags: f.length ? f : undefined }; })
             };
         }
+        // the comparisons between models (AutoSwgBenchCompare.ts): the current models on the same tests, and each one-setting change, at the next
+        // test with the weather that happened (live rows) and over the replay rows
+        const mainId = (this.mainVariant() || {} as BenchVariant).id;
+        const comparisons: any = {};
+        for (const replay of [false, true]) {
+            const series: CompareSeries[] = s.variants.filter(v => !v.retired && !(replay && v.kind === 'live')).map(v => {
+                const mode = v.kind === 'live' ? 'live' : 'nowcast';
+                return { def: v, rows: all.filter(r => r.id === v.id && r.v === v.version && !!r.replay === replay && r.horizon === 'next' && r.mode === mode && !flagsOf(r).length) };
+            });
+            comparisons[replay ? 'replay' : 'live'] = { sameTests: sameTests(series, mainId), oneChange: oneChange(series, mainId) };
+            yield;
+        }
+        comparisons.verdict = { p: VERDICT_P, minN: VERDICT_MIN_N, minShare: SAME_TESTS_MIN_SHARE };
         let coverage: any, stabilizer: any, cya: any, chem: any;
         try {
             const gi = this.gatherSteps(now - 14 * DAY_MS, now);
@@ -1012,7 +1026,8 @@ class AutoSwgBench {
         catch (err) { chem = { error: err && err.message }; }
         return {
             enabled: s.enabled, scoring: sc, lastCheck: this.lastCheck ? new Date(this.lastCheck).toISOString() : undefined, lastScored: this.lastScored ? new Date(this.lastScored).toISOString() : undefined,
-            lastError: this.lastError, replay: this.replayState, coverage: coverage, stabilizerAdditions: stabilizer, cya: cya, chem: chem, variants: variants
+            lastError: this.lastError, replay: this.replayState, coverage: coverage, stabilizerAdditions: stabilizer, cya: cya, chem: chem, variants: variants,
+            main: mainId, comparisons: comparisons
         };
     }
 
