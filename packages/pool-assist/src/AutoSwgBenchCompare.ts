@@ -113,13 +113,13 @@ function settingsOf(v: BenchVariant): { [k: string]: any } {
     if (v.kind === 'plain') s.windowDays = v.windowDays ?? 14;
     if (v.kind === 'model') Object.assign(s, {
         sun: v.sun ?? 'pool', fcTerm: v.fcTerm ?? 'fcCya', fitDays: v.fitDays ?? 30, ridge: v.ridge ?? 0.5, fcPath: v.fcPath ?? 'model', cya: v.cya ?? 'held',
-        temp: v.temp === true, rainWash: v.rainWash === true, minIntervals: v.minIntervals ?? 5, minGapDays: v.minGapDays ?? 0.3
+        temp: v.temp === true, rainWash: v.rainWash === true, ph: v.ph === true, minIntervals: v.minIntervals ?? 5, minGapDays: v.minGapDays ?? 0.3
     });
     return s;
 }
 export const GROUP_LABELS: { [field: string]: string } = {
     sun: 'Sun source', cya: 'CYA between tests', fitDays: 'Days the fit uses', temp: 'Water temperature', rainWash: 'Rain wash-in', dilution: 'Water balance',
-    windowDays: 'Averaging window', fcTerm: 'FC term', fcPath: 'FC inside the gap', ridge: 'Ridge strength', minIntervals: 'Fewest intervals to fit', minGapDays: 'Shortest gap'
+    ph: 'pH term', windowDays: 'Averaging window', fcTerm: 'FC term', fcPath: 'FC inside the gap', ridge: 'Ridge strength', minIntervals: 'Fewest intervals to fit', minGapDays: 'Shortest gap'
 };
 const SUN_WORDS: { [k: string]: string } = { none: 'no sun', station: 'station sun', pool: 'pool sun', poolHourHigh: 'pool sun from the hour highs', clearPool: 'clear-sky pool sun' };
 export function changeText(field: string, from: any, to: any): string {
@@ -132,7 +132,8 @@ export function changeText(field: string, from: any, to: any): string {
         case 'temp': return on(to, 'the water temperature factor');
         case 'rainWash': return on(to, 'the rain wash-in term');
         case 'dilution': return on(to, 'the water balance');
-        case 'fcTerm': return to === 'fc' ? 'FC alone instead of FC/CYA' : 'FC/CYA instead of FC alone';
+        case 'ph': return on(to, 'the pH term');
+        case 'fcTerm': { const w: { [k: string]: string } = { fcCya: 'sun x FC/CYA', fc: 'sun x FC', none: 'sun alone' }; return `${w[to] || to} instead of ${w[from] || from}`; }
         case 'fcPath': return to === 'held' ? 'FC held at the start reading inside the gap instead of following the model' : 'FC following the model inside the gap instead of held';
         default: return `${field} ${to} instead of ${from}`;
     }

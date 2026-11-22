@@ -268,6 +268,7 @@ export interface BenchSources {
     waterTemp: BenchTempHour[];
     pump: BenchPumpHour[];
     salt: { t: number; ppm: number }[];
+    ph?: { t: number; v: number }[];           // PoolMath's pH tests
 }
 
 // One hour of inputs. `t` is the END of the hour (as the weather log keys its hours). Sunlight is W/m2, the hour's mean.
@@ -288,6 +289,7 @@ export interface BenchHour {
     rh?: number;
     wind?: number;
     dil?: number;           // the hour's concentration factor from the water balance (rain and added water below 1, evaporation above 1)
+    ph?: number;            // the newest PoolMath pH test at or before the hour (held: nothing between tests is modelled, so no look-ahead)
 }
 
 // Liquid chlorine: ppm that `ml` of a `percent` solution adds to `gallons`.
@@ -375,6 +377,12 @@ export function buildHourlyInputs(src: BenchSources, from: number, to: number, g
     }
     for (const x of src.waterTemp || []) { const r = index.get(Math.floor(x.t / HOUR_MS) * HOUR_MS + HOUR_MS); if (r && typeof x.v === 'number') r.temp = x.v; }
     for (const x of src.pump || []) { const r = index.get(Math.floor(x.t / HOUR_MS) * HOUR_MS + HOUR_MS); if (r) r.pumpSec = (r.pumpSec || 0) + x.seconds; }
+    // the pH: the newest test at or before the middle of the hour
+    const phs = (src.ph || []).filter(p => p && isFinite(p.t) && typeof p.v === 'number' && isFinite(p.v)).sort((a, b) => a.t - b.t);
+    if (phs.length) {
+        let k = -1;
+        for (const r of rows) { const mid = r.t - HOUR_MS / 2; while (k + 1 < phs.length && phs[k + 1].t <= mid) k++; if (k >= 0) r.ph = phs[k].v; }
+    }
     let si = 0;
     const salt = (src.salt || []).slice().sort((a, b) => a.t - b.t);
     for (const r of rows) {
@@ -475,11 +483,12 @@ export interface BenchVariant {
     minIntervals?: number;      // model: fewer intervals than this and the variant uses the 14-day plain average (5)
     minGapDays?: number;        // intervals shorter than this are not fitted or scored (0.3)
     sun?: BenchSunTerm;         // model: the sunlight term (pool)
-    fcTerm?: 'fcCya' | 'fc';    // model: FC/CYA or FC alone (fcCya)
+    fcTerm?: 'fcCya' | 'fc' | 'none';   // model: the sun term times FC/CYA, FC alone, or nothing (sun alone, as the 2026-11-22 regression found best) (fcCya)
     fcPath?: 'held' | 'model';  // model: inside the gap FC is held at the start reading, or follows the model itself (model)
     cya?: 'held' | 'path';      // model: CYA held at the last test (held, also when not set) or the full path between tests (path)
     temp?: boolean;             // model: the sun term times exp(c x (T - 80 F)), T the water temperature, c fitted from TEMP_C_GRID
     rainWash?: boolean;         // model: plus b2 x the rain in inches (a wash-in demand), b2 fitted
+    ph?: boolean;               // model: plus b3 x (pH - PH_REF) per day, b3 fitted (the hour's pH: the newest test before it)
     dilution?: boolean;         // any kind: FC follows the water balance (rain and added water dilute it, evaporation concentrates it, see
                                 // AutoSwgBenchWater.ts), a known loss taken out before fitting and added to the projection; nothing about it is fitted
 }
@@ -502,6 +511,10 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     { id: 'live-dil', version: 1, kind: 'live', dilution: true, label: 'SWG Assist projection plus the water balance' },
     { id: 'plain14-dil', version: 1, kind: 'plain', windowDays: 14, dilution: true, label: '14-day average plus the water balance' },
     { id: 'sun-cya-30-dil', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 30, ridge: 0.5, fcPath: 'model', cya: 'path', dilution: true, label: 'Pool sun x FC/CYA plus the water balance, 30-day fit' },
+    // from the multiple regression on every logged category (2026-11-22, 84 test pairs): sun on the water and pH were the only terms that predicted
+    // better out of sample; FC/CYA added nothing beyond the sun. sun-45 drops FC/CYA from sun-cya-45; sun-ph-45 adds the pH term to it.
+    { id: 'sun-45', version: 1, kind: 'model', sun: 'pool', fcTerm: 'none', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Pool sun alone, 45-day fit' },
+    { id: 'sun-ph-45', version: 1, kind: 'model', sun: 'pool', fcTerm: 'none', ph: true, fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Pool sun plus pH (the regression), 45-day fit' },
     { id: 'sun-cya-45-dil', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', dilution: true, label: 'Pool sun x FC/CYA plus the water balance, 45-day fit' },
 ];
 
@@ -548,7 +561,21 @@ export function recentClearness(rows: BenchHour[], asOf: number, days: number = 
 }
 
 // c: the temperature factor's coefficient (per F) when the variant has one; b2: the rain wash-in (ppm per inch) when it has one.
-export interface Fit { a: number; b: number; n: number; c?: number; b2?: number; fallback?: 'plain14'; plainRate?: number; }
+export interface Fit { a: number; b: number; n: number; c?: number; b2?: number; b3?: number; fallback?: 'plain14'; plainRate?: number; }
+// The pH the pH term is taken around: an hour with no pH test before it counts as this (no effect).
+export const PH_REF = 7.8;
+// The pH term of a span: the sum over its hours (ending in (t1, t2]) of (pH - PH_REF) / 24, so b3 reads as ppm a day per pH unit. `phOf` gives an
+// hour's pH (the rows' own when not given; a forecast holds the last one known).
+export function phBetween(rows: BenchHour[], t1: number, t2: number, phOf?: (i: number) => number | undefined): number {
+    let s = 0;
+    for (let i = firstRowAfter(rows, t1); i < rows.length && rows[i].t <= t2; i++) {
+        const p = phOf ? phOf(i) : rows[i].ph;
+        if (typeof p === 'number') s += (p - PH_REF) / 24;
+    }
+    return s;
+}
+// The FC factor of the sun term for a variant.
+function fcFactor(v: BenchVariant, fc: number, cya: number): number { return v.fcTerm === 'none' ? 1 : v.fcTerm === 'fc' ? Math.max(fc, 0.5) : Math.max(fc, 0.5) / cya; }
 
 // The water temperature the temperature factor is taken around (F), and the coefficients the fit tries (per F).
 export const TEMP_REF_F = 80;
@@ -600,8 +627,7 @@ export function sunFeature(v: BenchVariant, rows: BenchHour[], t1: number, t2: n
             if (r.clear > 20) return undefined;
             continue;
         }
-        const f = Math.max(fcAt(r.t), 0.5);
-        s += (v.fcTerm === 'fc' ? f : f / cya(r.t)) * sun / 1000 * tempFactor(rows, i, c, heldTemp);
+        s += fcFactor(v, fcAt(r.t), v.fcTerm === 'none' ? 1 : cya(r.t)) * sun / 1000 * tempFactor(rows, i, c, heldTemp);
     }
     return s;
 }
@@ -661,6 +687,7 @@ export function fitVariant(v: BenchVariant, intervals: Interval[], rows: BenchHo
             if (typeof s !== 'number') continue;
             const x = [s, gapDays(iv)];
             if (v.rainWash) x.push(rainBetween(rows, iv.t1, iv.t2));
+            if (v.ph) x.push(phBetween(rows, iv.t1, iv.t2));
             X.push(x); y.push(consumption(iv) - (v.dilution ? intervalDilution(iv, rows) : 0));
         }
         nUsed = X.length;
@@ -677,6 +704,7 @@ export function fitVariant(v: BenchVariant, intervals: Interval[], rows: BenchHo
     const fit: Fit = { a: best.w[0], b: best.w[1], n: best.n };
     if (v.temp) fit.c = best.c;
     if (v.rainWash) fit.b2 = best.w[2];
+    if (v.ph) fit.b3 = best.w[v.rainWash ? 3 : 2];
     return fit;
 }
 
@@ -706,12 +734,16 @@ export function projectLoss(v: BenchVariant, fit: Fit, rows: BenchHour[], cyaTes
     const heldTemp = forecast && fit.c ? rowTemp(rows, firstRowAfter(rows, asOf) - 1) : undefined;
     // the rain wash-in: the rain that happened (nowcast) or the forecast's (a forecast without one expects no rain)
     const b2 = typeof fit.b2 === 'number' ? fit.b2 : 0;
+    // the pH term: the rows' pH (nowcast), or the last pH known at asOf held (a forecast)
+    const b3 = typeof fit.b3 === 'number' ? fit.b3 : 0;
+    const heldPh = forecast && b3 ? rows[Math.max(0, firstRowAfter(rows, asOf) - 1)].ph : undefined;
+    const phOf = (i: number): number | undefined => forecast ? heldPh : rows[i].ph;
     if (v.fcPath === 'held') {
         const s = sunFeature(v, rows, t1, t2, cya, () => f1, forecastClearness, fit.c, heldTemp);
         if (typeof s !== 'number') return undefined;
         let rain = 0;
         if (b2) for (let i = firstRowAfter(rows, t1); i < rows.length && rows[i].t <= t2; i++) rain += rainOf(i);
-        return fit.a * s + fit.b * days + b2 * rain + (v.dilution ? dilutionLoss(rows, t1, t2, () => f1, dilAt) : 0);
+        return fit.a * s + fit.b * days + b2 * rain + (b3 ? b3 * phBetween(rows, t1, t2, phOf) : 0) + (v.dilution ? dilutionLoss(rows, t1, t2, () => f1, dilAt) : 0);
     }
     let fc = f1, loss = 0, t = t1;
     const term = v.sun || 'pool';
@@ -725,8 +757,9 @@ export function projectLoss(v: BenchVariant, fit: Fit, rows: BenchHour[], cyaTes
         if (r.t <= t2) {
             const sun = sunTerm(r, term, forecastClearness);
             if (typeof sun !== 'number') { if (r.clear > 20) return undefined; }
-            else sunLoss = fit.a * (v.fcTerm === 'fc' ? Math.max(fc, 0.5) : Math.max(fc, 0.5) / cya(r.t)) * sun / 1000 * tempFactor(rows, i, fit.c, heldTemp);
+            else sunLoss = fit.a * fcFactor(v, fc, v.fcTerm === 'none' ? 1 : cya(r.t)) * sun / 1000 * tempFactor(rows, i, fit.c, heldTemp);
             if (b2) sunLoss += b2 * rainOf(i);
+            if (b3) { const p = phOf(i); if (typeof p === 'number') sunLoss += b3 * (p - PH_REF) / 24; }
         }
         let step = sunLoss + fit.b * part / 24;
         if (v.dilution) { const d = dilAt(i); if (typeof d === 'number') step += Math.max(0, fc) * (1 - d) * part; }
@@ -747,7 +780,7 @@ export function extendRows(rows: BenchHour[], until: number): BenchHour[] {
     const out = rows.slice();
     for (let t = rows[rows.length - 1].t + HOUR_MS; t <= until; t += HOUR_MS) {
         const prev = out[out.length - 24] || out[out.length - 1];
-        out.push({ t: t, gen: prev.gen, genFrom: prev.genFrom, frac: prev.frac, clear: prev.clear, temp: prev.temp });
+        out.push({ t: t, gen: prev.gen, genFrom: prev.genFrom, frac: prev.frac, clear: prev.clear, temp: prev.temp, ph: out[out.length - 1].ph });
     }
     return out;
 }

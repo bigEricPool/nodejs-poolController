@@ -176,12 +176,13 @@ export function normalizeVariant(raw: any): BenchVariant | undefined {
     if (kind === 'model') {
         num('fitDays', 7, 120); num('ridge', 0, 100); num('minIntervals', 2, 50); num('minGapDays', 0, 3);
         v.sun = ['none', 'station', 'pool', 'poolHourHigh', 'clearPool'].indexOf(raw.sun) >= 0 ? raw.sun : 'pool';
-        v.fcTerm = raw.fcTerm === 'fc' ? 'fc' : 'fcCya';
+        v.fcTerm = raw.fcTerm === 'fc' || raw.fcTerm === 'none' ? raw.fcTerm : 'fcCya';
         v.fcPath = raw.fcPath === 'held' ? 'held' : 'model';
         // not set: CYA held at the last test (how version 1 of the models ran); the switches are only stored when on
         if (raw.cya === 'path' || raw.cya === 'held') v.cya = raw.cya;
         if (raw.temp === true) v.temp = true;
         if (raw.rainWash === true) v.rainWash = true;
+        if (raw.ph === true) v.ph = true;
     }
     if (raw.dilution === true) v.dilution = true;
     return v;
@@ -426,7 +427,8 @@ class AutoSwgBench {
             waterTemp: fromSource('water temperature', waterTempSource(), from, to),
             pump: fromSource('pump', pumpSource(), from, to),
             // each day's median at the middle of its 24 hours (daily() dates are the ISO end of each block)
-            salt: saltHistory.daily(days).map(d => ({ t: new Date(d.date).getTime() - DAY_MS / 2, ppm: d.median })).filter(d => isFinite(d.t))
+            salt: saltHistory.daily(days).map(d => ({ t: new Date(d.date).getTime() - DAY_MS / 2, ppm: d.median })).filter(d => isFinite(d.t)),
+            ph: chemFromEntries(readPoolMathArchive().entries).ph.map(p => ({ t: p.t, v: p.v }))
         };
     }
 
