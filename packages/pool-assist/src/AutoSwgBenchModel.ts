@@ -496,6 +496,7 @@ export interface BenchVariant {
     id: string;                 // stable name; an edit keeps the id and makes a new version
     version: number;
     label?: string;
+    tag?: string;               // a one-character name to refer to the model by ('a', 'b', ...), given once and never changed or used again (assignTags)
     retired?: boolean;
     kind: 'live' | 'plain' | 'model';
     windowDays?: number;        // plain: the averaging window (days)
@@ -542,6 +543,29 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     { id: 'sun-ph-45', version: 1, kind: 'model', sun: 'pool', fcTerm: 'none', ph: true, fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Pool sun plus pH (the regression), 45-day fit' },
     { id: 'sun-cya-45-dil', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', dilution: true, label: 'Pool sun x FC/CYA plus the water balance, 45-day fit' },
 ];
+
+// The one-character names of the models, in the order they are given: a to z, then A to Z, then 0 to 9.
+export const VARIANT_TAGS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+// Gives each model without a tag the next one not yet taken, in list order, and keeps the ones it has (a duplicate keeps the first holder's and
+// the later one gets a new one). A model is never removed from the list (a retired one keeps its tag), so a tag is never used twice. True when
+// it gave any. Past the 62 tags a model has none.
+export function assignTags(variants: BenchVariant[]): boolean {
+    const taken = new Set<string>();
+    for (const v of variants) {
+        if (v.tag && !taken.has(v.tag)) taken.add(v.tag);
+        else if (v.tag) delete v.tag;
+    }
+    let changed = false, k = 0;
+    for (const v of variants) {
+        if (v.tag) continue;
+        while (k < VARIANT_TAGS.length && taken.has(VARIANT_TAGS[k])) k++;
+        if (k >= VARIANT_TAGS.length) break;
+        v.tag = VARIANT_TAGS[k];
+        taken.add(v.tag);
+        changed = true;
+    }
+    return changed;
+}
 
 // What a forecast knows at a check: the recent clearness, and when a weather forecast was saved at the check (AutoSwgBenchForecast.ts), its hours
 // keyed by their end: the sun (W/m2, at the station), the rain (inches) and the water balance factor of the hour. A number is the clearness alone.
