@@ -140,6 +140,9 @@ export interface BenchCyaTestRow {
 export interface BenchDriftRow extends DriftCheck { kind: 'drift'; id: string; v: number; }
 // The variant the CYA advice and the drift check use: sun-cya-30, or the first model variant on the CYA path.
 const MAIN_VARIANT = 'sun-cya-30';
+// What every model is compared against on the scoreboard: model a, SWG Assist's own calculation run by the bench. It is the same calculation whatever
+// model is active, and it is replayed too, so the live and the replay tables have the same baseline.
+const BASELINE_VARIANT = 'live';
 const BASELINE_DAYS = 120;
 
 const SETTINGS_FILE = 'autoSwgBench.json', FITS_FILE = 'autoSwgBenchFits.jsonl', SCORES_FILE = 'autoSwgBenchScores.jsonl', CYA_FILE = 'autoSwgBenchCya.jsonl';
@@ -1187,14 +1190,27 @@ class AutoSwgBench {
         // the headline figures and the paired difference
         const sc = s.scoring;
         const flagsOf = (r: BenchScoreRow) => scoreFlags(r, sc);
-        const live = all.filter(r => r.id === EXACT_VARIANT && r.mode === 'live' && !r.replay && !flagsOf(r).length);
-        const liveByT = new Map<number, number>(live.map(r => [r.t, r.miss] as [number, number]));
-        // the paired difference only against a live series of the same horizon: live is scored at the next test only, so a skip block gets none
-        const block = (rows: BenchScoreRow[], againstLive: boolean = true) => {
+        // the baseline's misses by test, for the live rows or the replay rows and a horizon (its nowcast: what it projected with the weather that happened)
+        const base = s.variants.find(v => v.id === BASELINE_VARIANT && !v.retired);
+        const baseBy = new Map<string, Map<number, number>>();
+        const baseMisses = (replay: boolean, horizon: string) => {
+            const k = `${replay}|${horizon}`;
+            let m = baseBy.get(k);
+            if (!m) {
+                m = new Map<number, number>(base ? all.filter(r => r.id === base.id && r.v === base.version && !!r.replay === replay && r.horizon === horizon && r.mode === 'nowcast' && !flagsOf(r).length)
+                    .map(r => [r.t, r.miss] as [number, number]) : []);
+                baseBy.set(k, m);
+            }
+            return m;
+        };
+        // a block's figures, and its paired difference against the baseline on the same tests (same rows, same horizon)
+        const block = (v: BenchVariant, rows: BenchScoreRow[], replay: boolean, horizon: string) => {
             const sum: any = scoreSummary(rows, { flagsOf: flagsOf, minGapN: sc.minGapN });
-            if (!againstLive) { sum.vsLive = { n: 0, note: 'not compared: the live projection is scored at the next test only' }; return sum; }
-            const paired = rows.filter(r => liveByT.has(r.t) && !flagsOf(r).length);
-            sum.vsLive = pairedDifference(paired.map(r => r.miss), paired.map(r => liveByT.get(r.t)));
+            if (!base) { sum.vsBase = { n: 0, note: 'not compared: model a is retired' }; return sum; }
+            if (v.id === base.id) { sum.vsBase = { n: 0, note: 'this is the baseline' }; return sum; }
+            const by = baseMisses(replay, horizon);
+            const paired = rows.filter(r => by.has(r.t) && !flagsOf(r).length);
+            sum.vsBase = pairedDifference(paired.map(r => r.miss), paired.map(r => by.get(r.t) as number));
             return sum;
         };
         yield;
@@ -1211,8 +1227,8 @@ class AutoSwgBench {
             const ownBand = fair.length >= 5 ? scoreSummary(fair.slice(-30)).halfWidth90 : undefined;
             return {
                 id: v.id, version: v.version, label: v.label, tag: v.tag, short: shortNameOf(v, liveWindowDays()), kind: v.kind, retired: v.retired === true,
-                live: { last90: block(pick(false, 'next', headMode, 90)), all: block(liveNext), forecast: block(pick(false, 'next', 'forecast')), skip: block(pick(false, 'skip', headMode), false) },
-                replay: { next: block(pick(true, 'next', headMode)), forecast: block(pick(true, 'next', 'forecast')), skip: block(pick(true, 'skip', headMode), false) },
+                live: { last90: block(v, pick(false, 'next', headMode, 90), false, 'next'), all: block(v, liveNext, false, 'next'), forecast: block(v, pick(false, 'next', 'forecast'), false, 'next'), skip: block(v, pick(false, 'skip', headMode), false, 'skip') },
+                replay: { next: block(v, pick(true, 'next', headMode), true, 'next'), forecast: block(v, pick(true, 'next', 'forecast'), true, 'next'), skip: block(v, pick(true, 'skip', headMode), true, 'skip') },
                 // the revised hindcast (tuning only): the live rows that have one, scored with the corrected CYA path
                 revised: (() => {
                     const r = liveNext.filter(x => typeof x.revisedMiss === 'number');
@@ -1256,7 +1272,7 @@ class AutoSwgBench {
         return {
             enabled: s.enabled, scoring: sc, lastCheck: this.lastCheck ? new Date(this.lastCheck).toISOString() : undefined, lastScored: this.lastScored ? new Date(this.lastScored).toISOString() : undefined,
             lastError: this.lastError, replay: this.replayState, coverage: coverage, stabilizerAdditions: stabilizer, cya: cya, chem: chem, variants: variants,
-            main: mainId, comparisons: comparisons
+            main: mainId, baseline: base ? { id: base.id, tag: base.tag, version: base.version } : undefined, comparisons: comparisons
         };
     }
 

@@ -348,3 +348,35 @@ describe('a check works from what was known when it was triggered', () => {
         (autoSwgBench as any).settings = undefined;
     });
 });
+
+describe("the scoreboard's baseline is model a, SWG Assist's own calculation", () => {
+    it('every model is compared against model a on the same tests, live and replay; model a is the baseline; SWG Assist as it ran is compared too', () => {
+        const h = testHost();
+        (autoSwgBench as any).settings = undefined;
+        (autoSwgBench as any).rowCache.clear();
+        const vs = autoSwgBench.getSettings().variants;
+        const ver = (id: string) => vs.find(v => v.id === id)!.version;
+        const rows: any[] = [];
+        const T0 = Date.now() - 40 * DAY_MS;
+        for (let k = 0; k < 12; k++) {
+            const t = T0 + k * 2 * DAY_MS;
+            const r = (id: string, mode: string, miss: number, replay?: boolean) => rows.push(Object.assign({ t: t, id: id, v: ver(id), horizon: 'next', mode: mode, t1: t - 2 * DAY_MS, f1: 8, test: 8 - miss, proj: 8, miss: miss, days: 2, gen: 2, cov: 1 }, replay ? { replay: true } : {}));
+            r('live', 'nowcast', k % 2 ? 0.8 : -0.8);
+            r('plain14', 'nowcast', k % 2 ? 0.3 : -0.3);
+            r(EXACT_VARIANT, 'live', k % 2 ? 0.5 : -0.5);
+            r('live', 'nowcast', k % 2 ? 0.6 : -0.6, true);
+            r('plain14', 'nowcast', k % 2 ? 0.4 : -0.4, true);
+        }
+        fs.writeFileSync(path.join(h.dataDir, 'autoSwgBenchScores.jsonl'), rows.map(x => JSON.stringify(x)).join('\n') + '\n');
+        const b = autoSwgBench.scoreboard();
+        expect(b.baseline).toMatchObject({ id: 'live', tag: 'a' });
+        const of = (id: string) => b.variants.find((v: any) => v.id === id);
+        // plain14 misses 0.5 less than model a live (0.3 against 0.8), 0.2 less in replay (0.4 against 0.6), on all 12 tests
+        expect([of('plain14').live.all.vsBase.n, Math.round(of('plain14').live.all.vsBase.meanDiff * 100) / 100]).toEqual([12, -0.5]);
+        expect([of('plain14').replay.next.vsBase.n, Math.round(of('plain14').replay.next.vsBase.meanDiff * 100) / 100]).toEqual([12, -0.2]);
+        // SWG Assist as it ran against the built-in calculation: 0.5 against 0.8
+        expect(Math.round(of(EXACT_VARIANT).live.all.vsBase.meanDiff * 100) / 100).toBe(-0.3);
+        expect(of('live').live.all.vsBase.note).toBe('this is the baseline');
+        (autoSwgBench as any).settings = undefined;
+    });
+});
