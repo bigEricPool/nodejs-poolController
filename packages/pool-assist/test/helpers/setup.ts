@@ -25,7 +25,7 @@ export function makeTestHost(over: Partial<HostApi> = {}): HostApi {
             saltAdditionPpm: () => 0, chlorineAdditions: () => [], swgEvents: () => [], swgHistory: () => [], toLocalSwgEntries: () => [],
             projectionPoints: () => [], chlorinatorOutputHours: () => [], chlorinatorPowerEvents: () => [], saltDaily: () => []
         },
-        shared: { cellUsageSince, cycleConduction, pctAtFromHours, mergeSwgEntries, bandDecision },
+        shared: { cellUsageSince, cycleConduction, pctAtFromHours, mergeSwgEntries, bandDecision, swgAssistProjector: () => undefined },
         publish: { advice: (k, v) => { advice[k] = v; }, currentAdvice: k => advice[k] },
         history: { register: () => { } },
         routes: { router: () => ({ get: quiet, put: quiet, post: quiet, delete: quiet } as any), mount: () => { } },

@@ -38,14 +38,15 @@ import { firstChlorinatorId } from '../ChlorinatorLogService';
 import { cellUsageSince, cycleConduction, mergeSwgEntries, pctAtFromHours } from '../ChlorinatorUsage';
 import { bandDecision } from '../SwgAssistBand';
 import { saltHistory } from '../AutoSwgSaltHistory';
-import type { FcProjection, HostApi, ProjectionPoint, PumpHourIn, SensorHourIn, TempHourIn, WeatherHourIn } from './HostApi';
+import type { FcProjection, HostApi, ProjectionPoint, PumpHourIn, SensorHourIn, SwgAssistProjectorFn, TempHourIn, WeatherHourIn } from './HostApi';
 import { PluginHost } from './PluginHost';
 import { capabilities, CapabilityRegistry } from './Registry';
 
 export const POOL_ASSIST = 'pool-assist';
 
 // The three hourly sources web/services/state/State.ts registers at start-up (weather log, water temperature, pump hours).
-const sources: { weatherHours?: (a: number, b: number) => WeatherHourIn[]; waterTempHours?: (a: number, b: number) => TempHourIn[]; pumpHours?: (a: number, b: number) => PumpHourIn[]; sensorHours?: (a: number, b: number) => SensorHourIn[] } = {};
+const sources: { weatherHours?: (a: number, b: number) => WeatherHourIn[]; waterTempHours?: (a: number, b: number) => TempHourIn[]; pumpHours?: (a: number, b: number) => PumpHourIn[]; sensorHours?: (a: number, b: number) => SensorHourIn[];
+    swgAssistProjector?: () => SwgAssistProjectorFn } = {};   // and SWG Assist's own calculation as of a past moment (State.ts swgAssistProjector)
 export function setPoolAssistSources(s: typeof sources) { Object.assign(sources, s); }
 
 const num = (x: any) => typeof x === 'number' && isFinite(x) ? x : undefined;
@@ -95,7 +96,8 @@ export function poolAssistNjs(): Pick<HostApi, 'config' | 'data' | 'shared'> {
             pumpHours: sources.pumpHours,
             sensorHours: sources.sensorHours
         },
-        shared: { cellUsageSince: cellUsageSince, cycleConduction: cycleConduction, pctAtFromHours: pctAtFromHours, mergeSwgEntries: mergeSwgEntries, bandDecision: bandDecision }
+        shared: { cellUsageSince: cellUsageSince, cycleConduction: cycleConduction, pctAtFromHours: pctAtFromHours, mergeSwgEntries: mergeSwgEntries, bandDecision: bandDecision,
+            swgAssistProjector: () => sources.swgAssistProjector ? sources.swgAssistProjector() : undefined }
     };
 }
 

@@ -158,7 +158,9 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         const base = makeTestHost();
         testHost({
             config: Object.assign({}, base.config, { location: () => ({ latitude: 28.5, longitude: -81.5 }), autoSwg: () => ({ gallons: 0, swgLbsPerDay: 0, shareCode: false, windowDays: 14, projectionWeight: 0.65 }) }),
-            data: Object.assign({}, base.data, { projectionPoints: () => points, swgHistory: () => [record] })
+            data: Object.assign({}, base.data, { projectionPoints: () => points, swgHistory: () => [record] }),
+            // SWG Assist's own calculation, for the copy (model a): its burn, its weight and its FC now, from the last test
+            shared: Object.assign({}, base.shared, { swgAssistProjector: () => async (asOf: number) => ({ fc: 8.1, burn: 1.7, weight: 0.65, reading: { t: last.t, fc: last.fc } }) })
         });
         (autoSwgBench as any).settings = undefined;
         (autoSwgBench as any).rowCache.clear();
@@ -170,11 +172,12 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
             sources: { chlorine: [], swgEntries: [{ ts: T0, ppmPerDay: 1.2, hrs: 10, pct: 50 }] } };
         return inp;
     };
-    it('a check logs a run for every model with what it needs, from the reading through 3 days ahead', () => {
+    it('a check logs a run for every model with what it needs, from the reading through 3 days ahead', async () => {
         const inp = setUp();
         const vs = autoSwgBench.getSettings().variants;
-        const fits = vs.filter(v => v.kind === 'plain' || v.kind === 'copy').map(v => (autoSwgBench as any).fitAt(v, inp, now, false)).filter((x: any) => x);
-        expect(fits.find((f: any) => f.id === 'live').fit.w).toBe(0.65);
+        const fits = (await Promise.all(vs.filter(v => v.kind === 'plain' || v.kind === 'copy').map(v => (autoSwgBench as any).fitAt(v, inp, now, false)))).filter((x: any) => x);
+        // the copy's fit is SWG Assist's own numbers, and its run is at SWG Assist's FC now with SWG Assist's burn
+        expect(fits.find((f: any) => f.id === 'live').fit).toMatchObject({ b: 1.7, w: 0.65, fcNow: 8.1, from: last.t });
         (autoSwgBench as any).fcProjections(inp, fits, now);
         for (const id of ['live', 'plain14', 'plain7', 'live-dil', 'plain14-dil', EXACT_VARIANT]) {
             const runs = autoSwgBench.fcRuns(id, now - DAY_MS, now + DAY_MS);
@@ -184,6 +187,9 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
             expect(pts[pts.length - 1][0], id).toBe(now + 3 * DAY_MS);
             expect(typeof runs[0].b24, id).toBe('number');
         }
+        const copyRun = autoSwgBench.fcRuns('live', now - DAY_MS, now + DAY_MS)[0];
+        expect(copyRun.points.find((p: any) => p[0] === now)).toEqual([now, 8.1]);
+        expect(copyRun.b24).toBe(1.7);
         // the models have no fit here, so they log nothing
         expect(autoSwgBench.fcRuns('sun-cya-30', now - DAY_MS, now + DAY_MS).length).toBe(0);
         (autoSwgBench as any).settings = undefined;
@@ -218,7 +224,7 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         bench.gateOpen = () => true;
         bench.runCheck = async (t: number) => {
             ran.push(t);
-            const fits = s.variants.filter((v: any) => v.kind === 'plain' || v.kind === 'copy').map((v: any) => bench.fitAt(v, inp, t, false)).filter((x: any) => x);
+            const fits = (await Promise.all(s.variants.filter((v: any) => v.kind === 'plain' || v.kind === 'copy').map((v: any) => bench.fitAt(v, inp, t, false)))).filter((x: any) => x);
             bench.fcProjections(inp, fits, t);
         };
         try {

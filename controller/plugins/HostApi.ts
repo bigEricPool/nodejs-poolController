@@ -56,6 +56,8 @@ export interface FcProjectionModel {
     // known now, instead of handing over a run made at an earlier check. SWG Assist waits for it (within a time limit) and falls back without it.
     estimate?(asOf: number, variant?: string): Promise<Estimate>;
 }
+// SWG Assist's burn and projected FC as of asOf, knowing only the FC tests logged by dataAsOf when given (State.ts swgAssistProjector).
+export type SwgAssistProjectorFn = (asOf: number, dataAsOf?: number) => Promise<{ fc: number; burn: number; weight: number; reading: { t: number; fc: number } } | undefined>;
 // An estimate (1.2): the control input of a run made for asOf, the variant's version, and the run's line from asOf on; or why the model has none.
 export interface Estimate extends Partial<ControlInput> { version?: number; points?: { t: number; fc: number }[]; unavailable?: string; }
 export interface ControlInput {
@@ -140,6 +142,9 @@ export interface HostApi {
         pctAtFromHours: typeof import('../ChlorinatorUsage').pctAtFromHours;
         mergeSwgEntries: typeof import('../ChlorinatorUsage').mergeSwgEntries;
         bandDecision: typeof import('../SwgAssistBand').bandDecision;
+        // SWG Assist's own calculation as of a past moment (the bench's copy of it, model a, runs this): a projector over one snapshot of the data, or
+        // undefined before njsPC has set it up. It takes every setting and input the live check does.
+        swgAssistProjector(): SwgAssistProjectorFn | undefined;
     };
 
     // The advice the bench publishes on state.autoSwg (advisory; nothing in pool control reads it). The host emits only on a change.

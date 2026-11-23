@@ -520,7 +520,7 @@ export interface BenchVariant {
 // (id 'live') was that until version 2, which is the bench's copy of the calculation; its version 1 scores moved here (migrateLiveVariant).
 export const EXACT_VARIANT = 'swgAssist';
 export const DEFAULT_VARIANTS: BenchVariant[] = [
-    { id: 'live', version: 2, kind: 'copy', label: 'SWG Assist\'s calculation as the bench copies it (daylight-weighted burn average)' },
+    { id: 'live', version: 2, kind: 'copy', label: 'SWG Assist\'s own calculation, run by the bench with every setting and input SWG Assist uses (daylight-weighted burn average)' },
     { id: 'plain14', version: 1, kind: 'plain', windowDays: 14, label: '14-day average' },
     { id: 'plain7', version: 1, kind: 'plain', windowDays: 7, label: '7-day average' },
     // version 2 of the models: the CYA path between tests (version 1 held CYA at the last test; sun-cya-30-heldCYA keeps that one going)
@@ -662,7 +662,9 @@ export function recentClearness(rows: BenchHour[], asOf: number, days: number = 
 
 // c: the temperature factor's coefficient (per F) when the variant has one; b2: the rain wash-in (ppm per inch) when it has one.
 // A copy model's fit: b is SWG Assist's burn average (per daylight-weighted day), w its weight, avgDil the dilution a day that average holds.
-export interface Fit { a: number; b: number; n: number; c?: number; b2?: number; b3?: number; fallback?: 'plain14'; plainRate?: number; w?: number; avgDil?: number; }
+export interface Fit { a: number; b: number; n: number; c?: number; b2?: number; b3?: number; fallback?: 'plain14'; plainRate?: number; w?: number; avgDil?: number;
+    // the copy (model a): SWG Assist's own FC at the check and the test it projected from
+    fcNow?: number; from?: number; }
 // The pH the pH term is taken around: an hour with no pH test before it counts as this (no effect).
 export const PH_REF = 7.8;
 // The pH term of a span: the sum over its hours (ending in (t1, t2]) of (pH - PH_REF) / 24, so b3 reads as ppm a day per pH unit. `phOf` gives an
