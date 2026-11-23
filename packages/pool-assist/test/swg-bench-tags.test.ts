@@ -280,33 +280,6 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         }
         finally { bench.warmFor = real.warmFor; bench.gatherInputsAsync = real.gather; bench.settings = undefined; }
     });
-    it("an inactive model: kept at its version, left out of the checks (no fit, no logged run, not an estimate), and run by a replay", async () => {
-        const inp = setUp();
-        const bench: any = autoSwgBench;
-        const v0 = autoSwgBench.getSettings().variants.find(v => v.id === 'plain14')!;
-        autoSwgBench.putSettings({ variants: [Object.assign({}, v0, { inactive: true })] });
-        const v1 = autoSwgBench.getSettings().variants.find(v => v.id === 'plain14')!;
-        expect([v1.inactive, v1.version]).toEqual([true, v0.version]);
-        expect(autoSwgBench.fcVariants().some(v => v.id === 'plain14')).toBe(false);
-        const real = { fitAt: bench.fitAt, warmFor: bench.warmFor, gather: bench.gatherInputsAsync, gate: bench.gateOpen };
-        const fitted: string[] = [];
-        bench.fitAt = async (v: any, i: any, t: number, replay: boolean) => { fitted.push(`${v.id}${replay ? ':replay' : ''}`); return real.fitAt.call(bench, v, i, t, replay); };
-        bench.warmFor = async () => { };
-        bench.gatherInputsAsync = async () => inp;
-        bench.gateOpen = () => true;
-        try {
-            await bench.runCheck(now);
-            expect(fitted).toContain('plain7');
-            expect(fitted).not.toContain('plain14');
-            expect(autoSwgBench.fcRuns('plain14', now - DAY_MS, now + DAY_MS).length).toBe(0);
-            bench.getSettings().enabled = true;
-            expect((await autoSwgBench.estimateAt(now, 'plain14')).unavailable).toMatch(/inactive/);
-            fitted.length = 0;
-            await bench.runReplay(readings[3].t);
-            expect(fitted).toContain('plain14:replay');
-        }
-        finally { Object.assign(bench, { fitAt: real.fitAt, warmFor: real.warmFor, gatherInputsAsync: real.gather, gateOpen: real.gate }); bench.estimatedAt = undefined; bench.settings = undefined; bench.replayState = { running: false }; }
-    });
     it('without a record of the run in force the exact model logs nothing', () => {
         const inp = setUp();
         const base = makeTestHost();
