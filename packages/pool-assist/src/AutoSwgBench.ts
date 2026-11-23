@@ -164,7 +164,7 @@ const ESTIMATE_COVERS_MS = 10 * 60000;
 function sameDefinition(a: BenchVariant, b: BenchVariant): boolean {
     // both read the same way and their keys in one order, so a default (written in its own order) and its edited copy compare alike
     const strip = (v: BenchVariant) => {
-        const n: any = Object.assign({}, normalizeVariant(v) || v, { version: 0, label: undefined, short: undefined, tag: undefined, retired: undefined });
+        const n: any = Object.assign({}, normalizeVariant(v) || v, { version: 0, label: undefined, short: undefined, tag: undefined, retired: undefined, inactive: undefined });
         return JSON.stringify(Object.keys(n).sort().reduce((o: any, k) => { o[k] = n[k]; return o; }, {}));
     };
     return strip(a) === strip(b);
@@ -179,6 +179,7 @@ export function normalizeVariant(raw: any): BenchVariant | undefined {
     if (typeof raw.short === 'string' && raw.short.trim()) v.short = raw.short.trim().slice(0, 24);
     if (typeof raw.tag === 'string' && raw.tag.length === 1 && VARIANT_TAGS.indexOf(raw.tag) >= 0) v.tag = raw.tag;
     if (raw.retired === true) v.retired = true;
+    if (raw.inactive === true) v.inactive = true;
     const num = (k: string, lo: number, hi: number) => { const x = Number(raw[k]); if (raw[k] !== undefined && raw[k] !== null && isFinite(x)) (v as any)[k] = Math.max(lo, Math.min(hi, x)); };
     if (kind === 'plain') { num('windowDays', 1, 60); if (!v.windowDays) v.windowDays = 14; }
     if (kind === 'model') {
@@ -647,6 +648,7 @@ class AutoSwgBench {
         if (!this.gateOpen()) return { unavailable: 'the Model Bench is waiting for enough history' };
         const v = s.variants.find(x => x.id === variant && !x.retired);
         if (!v) return { unavailable: `the bench has no model ${variant} (or it is retired)` };
+        if (v.inactive) return { unavailable: `${variant} is inactive (replay only), so the checks do not work it out` };
         if (v.kind === 'live') return { unavailable: `${variant} is SWG Assist's own projection, so it cannot stand in for it` };
         await this.enqueue('check', () => this.runCheck(asOf));
         this.estimatedAt = asOf;
@@ -670,7 +672,7 @@ class AutoSwgBench {
             await yieldIfDue();
             const rows: BenchFitRow[] = [];
             for (const v of s.variants) {
-                if (v.retired) continue;
+                if (v.retired || v.inactive) continue;
                 try { const r = await this.fitAt(v, inp, now, false); if (r) rows.push(r); }
                 catch (err) { logger.warn(`SWG Assist bench: could not fit ${v.id} v${v.version}: ${err && err.message}`); }
                 await yieldIfDue();
@@ -704,7 +706,7 @@ class AutoSwgBench {
     }
     // The variants whose projections are logged for the History panel: every one not retired (SWG Assist's own projection, the bench's copy of its
     // calculation, the plain averages and the models, with and without the water balance).
-    public fcVariants(): BenchVariant[] { return this.getSettings().variants.filter(v => !v.retired); }
+    public fcVariants(): BenchVariant[] { return this.getSettings().variants.filter(v => !v.retired && !v.inactive); }
     // SWG Assist's burn window (its windowDays setting), for the short name of its projection.
     public liveWindowDays(): number { return liveWindowDays(); }
     // The day models and the liquid chlorine of a set of inputs, for the copy of SWG Assist's calculation (made once per set). Undefined without the
@@ -863,7 +865,7 @@ class AutoSwgBench {
         };
     }
     private mainVariant(): BenchVariant | undefined {
-        const vs = this.getSettings().variants.filter(v => !v.retired && v.kind === 'model');
+        const vs = this.getSettings().variants.filter(v => !v.retired && !v.inactive && v.kind === 'model');
         return vs.find(v => v.id === MAIN_VARIANT) || vs.find(v => v.cya === 'path') || vs[0];
     }
 
@@ -953,7 +955,7 @@ class AutoSwgBench {
             const fits = this.readRows<BenchFitRow>(FITS_FILE).filter(r => !r.replay && r.t >= since - 30 * DAY_MS).sort((a, b) => a.t - b.t);
             const fresh: BenchScoreRow[] = [];
             for (const v of s.variants) {
-                if (v.retired) continue;
+                if (v.retired || v.inactive) continue;
                 try {
                     if (v.kind === 'live') { fresh.push(...this.liveScores(v, inp, have, since)); continue; }
                     const mine = fits.filter(f => f.id === v.id && f.v === v.version && f.fit);
@@ -1145,7 +1147,7 @@ class AutoSwgBench {
             const fair = liveNext.filter(r => !flagsOf(r).length);
             const ownBand = fair.length >= 5 ? scoreSummary(fair.slice(-30)).halfWidth90 : undefined;
             return {
-                id: v.id, version: v.version, label: v.label, tag: v.tag, short: shortNameOf(v, liveWindowDays()), kind: v.kind, retired: v.retired === true,
+                id: v.id, version: v.version, label: v.label, tag: v.tag, short: shortNameOf(v, liveWindowDays()), kind: v.kind, retired: v.retired === true, inactive: v.inactive === true,
                 live: { last90: block(pick(false, 'next', headMode, 90)), all: block(liveNext), forecast: block(pick(false, 'next', 'forecast')), skip: block(pick(false, 'skip', headMode), false) },
                 replay: { next: block(pick(true, 'next', headMode)), forecast: block(pick(true, 'next', 'forecast')), skip: block(pick(true, 'skip', headMode), false) },
                 // the revised hindcast (tuning only): the live rows that have one, scored with the corrected CYA path

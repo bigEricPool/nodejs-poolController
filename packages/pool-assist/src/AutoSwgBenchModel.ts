@@ -499,6 +499,9 @@ export interface BenchVariant {
     short?: string;             // a short name of your own for lists and legends (24 characters); not set: shortNameOf makes one from the settings
     tag?: string;               // a one-character name to refer to the model by ('a', 'b', ...), given once and never changed or used again (assignTags)
     retired?: boolean;
+    // replay only: not fitted, projected or scored at SWG Assist's checks (so the checks stay short), but replays run it and its replay scores show.
+    // It cannot be SWG Assist's active or backup model. A retired model is not run at all.
+    inactive?: boolean;
     kind: 'live' | 'copy' | 'plain' | 'model';   // live: SWG Assist's own projection, exactly as it logged it; copy: the bench's copy of its calculation
     windowDays?: number;        // plain: the averaging window (days)
     fitDays?: number;           // model: the FC intervals of the last fitDays days are fitted (30)
