@@ -631,16 +631,19 @@ class AutoSwgBench {
     }
 
     // At an automatic check: every enabled variant version freezes its fit. Queued (see enqueue); never throws.
+    // After SWG Assist's check (and its apply): every model not retired is fitted and logged, but for the ones SWG Assist asked for before its calculation
+    // at this check (estimateAt), which were done then; and the rest of the check (the CYA advice, the live scores, the pH check).
     public onCheck(now: number = Date.now()): Promise<void> {
         if (!this.getSettings().enabled || !this.gateOpen()) return Promise.resolve();
-        // a check SWG Assist's active model just ran (estimateAt) is this check: the fits were frozen and the runs logged moments ago
-        if (typeof this.estimatedAt === 'number' && Math.abs(now - this.estimatedAt) < ESTIMATE_COVERS_MS) return this.enqueueBoard();
-        return this.enqueue('check', () => this.runCheck(now)).then(() => this.enqueueBoard());
+        const done = this.estimated && Math.abs(now - this.estimated.at) < ESTIMATE_COVERS_MS ? Array.from(this.estimated.ids) : [];
+        this.estimated = undefined;
+        return this.enqueue('check', () => this.runCheck(now, { skip: done }).then(() => undefined)).then(() => this.enqueueBoard());
     }
-    // SWG Assist's active model (FC model contract 1.2): a check run now, before SWG Assist works out its %, so the variant's run starts from what is
-    // known now (the newest test, the cell's output up to now); then that run's control input and its line from asOf on. A variant of kind 'live'
-    // (SWG Assist's own projection) cannot drive SWG Assist: it is made from SWG Assist's own runs.
-    private estimatedAt: number | undefined;
+    // SWG Assist's active model (FC model contract 1.2): before SWG Assist works out its %, that one variant (the active model, or the backup when the
+    // active one could not be used) is fitted now and its run logged, so it starts from what is known now (the newest test, the cell's output up to
+    // now); then that run's control input and its line from asOf on. Every other model waits for the check after the apply (onCheck). A variant of
+    // kind 'live' (SWG Assist's own projection) cannot drive SWG Assist: it is made from SWG Assist's own runs.
+    private estimated: { at: number; ids: Set<string> } | undefined;
     public async estimateAt(asOf: number, variant?: string): Promise<Estimate> {
         const s = this.getSettings();
         if (!s.enabled) return { unavailable: 'the Model Bench is off' };
@@ -648,9 +651,11 @@ class AutoSwgBench {
         const v = s.variants.find(x => x.id === variant && !x.retired);
         if (!v) return { unavailable: `the bench has no model ${variant} (or it is retired)` };
         if (v.kind === 'live') return { unavailable: `${variant} is SWG Assist's own projection, so it cannot stand in for it` };
-        await this.enqueue('check', () => this.runCheck(asOf));
-        this.estimatedAt = asOf;
-        if (this.lastError) return { unavailable: `the bench's check failed: ${this.lastError}` };
+        let failed: string | undefined;
+        await this.enqueue(`estimate ${v.id}`, async () => { failed = await this.runCheck(asOf, { only: [v.id] }); });
+        if (!this.estimated || Math.abs(asOf - this.estimated.at) >= ESTIMATE_COVERS_MS) this.estimated = { at: asOf, ids: new Set<string>() };
+        this.estimated.ids.add(v.id);
+        if (failed) return { unavailable: `the bench's check failed: ${failed}` };
         const ci = this.controlInputOf(asOf, v.id);
         if (!ci) return { unavailable: `${v.id} made no run (it needs a fit and a test within ${FC_MAX_READING_AGE_DAYS} days)` };
         const r = this.fcRuns(v.id, asOf - DAY_MS, asOf).filter(x => x.run <= asOf).pop();
@@ -658,8 +663,12 @@ class AutoSwgBench {
         const points = r ? (r.points as [number, number][]).filter(p => p[0] >= asOf).map(p => ({ t: p[0], fc: p[1] })) : [];
         return Object.assign({}, ci, { version: v.version, points: points });
     }
-    private async runCheck(now: number): Promise<void> {
+    // A check at `now`: the variants fitted and their runs logged, `only` those (before SWG Assist's calculation, with nothing else), or all not retired
+    // but `skip` with the rest of the check. Returns why it failed, or undefined.
+    private async runCheck(now: number, opts: { only?: string[]; skip?: string[] } = {}): Promise<string | undefined> {
         const s = this.getSettings();
+        const only = opts.only ? new Set(opts.only) : undefined, skip = new Set(opts.skip || []);
+        const mine = (v: BenchVariant) => !v.retired && (only ? only.has(v.id) : !skip.has(v.id));
         try {
             // the weather forecast as known at this check, for the forecast scores of the tests to come and the projections ahead (never throws)
             const loc: any = host().config.location();
@@ -670,12 +679,17 @@ class AutoSwgBench {
             await yieldIfDue();
             const rows: BenchFitRow[] = [];
             for (const v of s.variants) {
-                if (v.retired) continue;
+                if (!mine(v)) continue;
                 try { const r = await this.fitAt(v, inp, now, false); if (r) rows.push(r); }
                 catch (err) { logger.warn(`SWG Assist bench: could not fit ${v.id} v${v.version}: ${err && err.message}`); }
                 await yieldIfDue();
             }
             this.appendRows(FITS_FILE, rows);
+            if (only) {
+                try { this.fcProjections(inp, rows, now, mine); }
+                catch (err) { logger.warn(`SWG Assist bench: the FC projections failed: ${err && err.message}`); }
+                return undefined;
+            }
             // advice rule 3: the burn of the last two weeks with CYA left free, against the main variant's fit
             try {
                 const main = this.mainVariant();
@@ -695,12 +709,18 @@ class AutoSwgBench {
             await yieldIfDue();
             await this.chemCheck(now);
             await yieldIfDue();
-            try { this.fcProjections(inp, rows, now); }
+            try { this.fcProjections(inp, rows, now, mine); }
             catch (err) { logger.warn(`SWG Assist bench: the FC projections failed: ${err && err.message}`); }
             this.lastCheck = now;
             this.lastError = undefined;
+            return undefined;
         }
-        catch (err) { this.lastError = err && err.message; logger.warn(`SWG Assist bench: the check failed: ${err && err.message}`); }
+        catch (err) {
+            const why = (err && err.message) || String(err);
+            if (!only) this.lastError = why;
+            logger.warn(`SWG Assist bench: the check${only ? ` for ${Array.from(only).join(', ')}` : ''} failed: ${why}`);
+            return why;
+        }
     }
     // The variants whose projections are logged for the History panel: every one not retired (SWG Assist's own projection, the bench's copy of its
     // calculation, the plain averages and the models, with and without the water balance).
@@ -819,7 +839,7 @@ class AutoSwgBench {
     }
     // Each such variant's FC from the last reading through the check and FC_AHEAD_DAYS ahead, with the fits just frozen, appended to FC_RUNS_FILE.
     private fcTrimmedAt = 0;
-    private fcProjections(inp: ReturnType<AutoSwgBench['gatherInputs']>, fits: BenchFitRow[], now: number) {
+    private fcProjections(inp: ReturnType<AutoSwgBench['gatherInputs']>, fits: BenchFitRow[], now: number, which: (v: BenchVariant) => boolean = () => true) {
         const last = inp.readings.filter(r => r.t <= now).pop();
         if (!last || now - last.t > FC_MAX_READING_AGE_DAYS * DAY_MS) return;
         const ahead = now + FC_AHEAD_DAYS * DAY_MS;
@@ -830,6 +850,7 @@ class AutoSwgBench {
         for (const r of inp.rows) { if (r.t > now) break; if (r.t > last.t && (typeof r.sun === 'number' || !(r.clear > 20))) seen = r.t; }
         const out: any[] = [];
         for (const v of this.fcVariants()) {
+            if (!which(v)) continue;
             const c = v.kind === 'live' ? recentClearness(inp.rows, now) : undefined;
             const fr: BenchFitRow | undefined = v.kind === 'live' ? Object.assign({ t: now, id: v.id, v: v.version }, typeof c === 'number' ? { clearness: Math.round(c * 1000) / 1000 } : {})
                 : fits.find(f => f.id === v.id && f.v === v.version);

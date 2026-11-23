@@ -214,35 +214,45 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         expect([ci.fromReading.t, ci.fromReading.fc, ci.burnPerDay]).toEqual([last.t, last.fc, 1.8]);
         (autoSwgBench as any).settings = undefined;
     });
-    it("the active model's estimate: a check run now, that run's numbers and its line ahead; SWG Assist's own projection cannot be one", async () => {
+    it("the active model's estimate: only that model is worked out before SWG Assist's calculation, every other one after the apply", async () => {
         const inp = setUp();
         const bench: any = autoSwgBench;
         const s = bench.getSettings();
         s.enabled = true;
-        const realRun = bench.runCheck, realGate = bench.gateOpen;
-        let ran: number[] = [];
+        const real = { fitAt: bench.fitAt, warmFor: bench.warmFor, gather: bench.gatherInputsAsync, gate: bench.gateOpen };
+        const fitted: string[] = [];
+        bench.fitAt = async (v: any, i: any, t: number, replay: boolean) => { fitted.push(v.id); return real.fitAt.call(bench, v, i, t, replay); };
+        bench.warmFor = async () => { };
+        bench.gatherInputsAsync = async () => inp;
         bench.gateOpen = () => true;
-        bench.runCheck = async (t: number) => {
-            ran.push(t);
-            const fits = (await Promise.all(s.variants.filter((v: any) => v.kind === 'plain' || v.kind === 'copy').map((v: any) => bench.fitAt(v, inp, t, false)))).filter((x: any) => x);
-            bench.fcProjections(inp, fits, t);
-        };
+        const runsAt = (t: number) => bench.readRows('autoSwgBenchFc.jsonl').filter((r: any) => r.kind === 'run' && r.run === t).map((r: any) => r.id).sort();
         try {
             const e = await autoSwgBench.estimateAt(now, 'plain14');
-            expect(ran).toEqual([now]);
+            expect(fitted).toEqual(['plain14']);
+            expect(runsAt(now)).toEqual(['plain14']);
             expect(e.unavailable).toBeUndefined();
             expect([e.run, e.fromReading!.t, e.version, typeof e.fcNow, typeof e.burnPerDay]).toEqual([now, last.t, 1, 'number', 'number']);
             expect(e.points!.length).toBeGreaterThan(24);
             expect(e.points!.every(p => p.t >= now)).toBe(true);
-            // the automatic check right after it is that check
+            // the active one could not be used: the backup is asked the same way
+            await autoSwgBench.estimateAt(now + 1000, 'plain7');
+            expect(fitted).toEqual(['plain14', 'plain7']);
+            // after the apply: every other model not retired, and SWG Assist's own projection (which now has the apply); not the two again
+            fitted.length = 0;
             await autoSwgBench.onCheck(now + 60000);
-            expect(ran).toEqual([now]);
+            expect(fitted).toEqual(expect.arrayContaining(['live', 'plain14-dil', 'sun-cya-30']));
+            expect(fitted.filter(id => id === 'plain14' || id === 'plain7')).toEqual([]);
+            expect(runsAt(now + 60000)).toEqual(expect.arrayContaining(['live', 'plain14-dil', EXACT_VARIANT]));
+            // the next check, with no estimate before it, does them all
+            fitted.length = 0;
+            await autoSwgBench.onCheck(now + 2 * 3600000);
+            expect(fitted).toEqual(expect.arrayContaining(['plain14', 'plain7', 'live']));
             expect((await autoSwgBench.estimateAt(now, EXACT_VARIANT)).unavailable).toMatch(/SWG Assist's own projection/);
             expect((await autoSwgBench.estimateAt(now, 'nope')).unavailable).toMatch(/no model nope/);
             s.enabled = false;
             expect((await autoSwgBench.estimateAt(now, 'plain14')).unavailable).toMatch(/off/);
         }
-        finally { bench.runCheck = realRun; bench.gateOpen = realGate; bench.estimatedAt = undefined; bench.settings = undefined; }
+        finally { Object.assign(bench, { fitAt: real.fitAt, warmFor: real.warmFor, gatherInputsAsync: real.gather, gateOpen: real.gate }); bench.estimated = undefined; bench.settings = undefined; }
     });
     it("when an active model set the %, the exact model (SWG Assist as it ran) takes that model's burn", () => {
         const saved = record.outputs;
