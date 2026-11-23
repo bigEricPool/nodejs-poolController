@@ -401,11 +401,51 @@ describe("the scoreboard's baseline is model a, SWG Assist's own calculation", (
         expect(b.baseline).toMatchObject({ id: 'live', tag: 'a' });
         const of = (id: string) => b.variants.find((v: any) => v.id === id);
         // plain14 misses 0.5 less than model a live (0.3 against 0.8), 0.2 less in replay (0.4 against 0.6), on all 12 tests
-        expect([of('plain14').live.all.vsBase.n, Math.round(of('plain14').live.all.vsBase.meanDiff * 100) / 100]).toEqual([12, -0.5]);
+        expect([of('plain14').live.all.next.vsBase.n, Math.round(of('plain14').live.all.next.vsBase.meanDiff * 100) / 100]).toEqual([12, -0.5]);
         expect([of('plain14').replay.next.vsBase.n, Math.round(of('plain14').replay.next.vsBase.meanDiff * 100) / 100]).toEqual([12, -0.2]);
         // SWG Assist as it ran against the built-in calculation: 0.5 against 0.8
-        expect(Math.round(of(EXACT_VARIANT).live.all.vsBase.meanDiff * 100) / 100).toBe(-0.3);
-        expect(of('live').live.all.vsBase.note).toBe('this is the baseline');
+        expect(Math.round(of(EXACT_VARIANT).live.all.next.vsBase.meanDiff * 100) / 100).toBe(-0.3);
+        expect(of('live').live.all.next.vsBase.note).toBe('this is the baseline');
+        (autoSwgBench as any).settings = undefined;
+    });
+});
+
+describe('the scoreboard over a period: the tests due and scored, and the earlier versions', () => {
+    it('each period has its figures, how many of the tests due were scored, and the earlier versions scored in it', () => {
+        const now = Date.now(), H = 3600000;
+        // a test every 2 days for 100 days
+        const times = Array.from({ length: 50 }, (_, k) => now - (100 - 2 * k) * DAY_MS + 9 * H).filter(t => t < now);
+        const base = makeTestHost();
+        const h = testHost({ data: Object.assign({}, base.data, { fcReadings: () => times.map(t => ({ ts: new Date(t), value: 8 })) }) });
+        (autoSwgBench as any).settings = undefined;
+        (autoSwgBench as any).rowCache.clear();
+        const v = autoSwgBench.getSettings().variants.find(x => x.id === 'sun-cya-30')!;
+        const cur = v.version, old = cur - 1;
+        // version `old` fitted from the start and scored on the tests until 40 days ago; the current version fitted from 40 days ago and scored on all
+        // its tests but two in the last 30 days (njsPC was down)
+        const t40 = now - 40 * DAY_MS;
+        const fits = [{ t: times[0] - H, id: v.id, v: old, fit: { a: 0, b: 1, n: 1 } }, { t: t40, id: v.id, v: cur, fit: { a: 0, b: 1, n: 1 } }];
+        const row = (t: number, ver: number, miss: number) => ({ t: t, id: v.id, v: ver, horizon: 'next', mode: 'nowcast', t1: t - 2 * DAY_MS, f1: 8, test: 8, proj: 8 - miss, miss: miss, days: 2, gen: 2, cov: 1 });
+        const mine = times.filter(t => t > t40);
+        const missed = mine.filter(t => t > now - 30 * DAY_MS).slice(0, 2);
+        const rows = times.filter(t => t <= t40 && t > times[0]).map(t => row(t, old, 0.9)).concat(mine.filter(t => missed.indexOf(t) < 0).map(t => row(t, cur, 0.4)));
+        fs.writeFileSync(path.join(h.dataDir, 'autoSwgBenchFits.jsonl'), fits.map(x => JSON.stringify(x)).join('\n') + '\n');
+        fs.writeFileSync(path.join(h.dataDir, 'autoSwgBenchScores.jsonl'), rows.map(x => JSON.stringify(x)).join('\n') + '\n');
+        const b = autoSwgBench.scoreboard();
+        const sv = b.variants.find((x: any) => x.id === v.id);
+        expect(Object.keys(sv.live)).toEqual(['d30', 'd60', 'd90', 'd180', 'all']);
+        const in30 = times.filter(t => t > now - 30 * DAY_MS).length, since40 = mine.length;
+        expect(sv.live.d30.tests).toMatchObject({ due: in30, scored: in30 - 2 });
+        expect(sv.live.all.tests).toMatchObject({ due: since40, scored: since40 - 2 });
+        expect(sv.live.d30.next.n).toBe(in30 - 2);
+        expect(Math.round(sv.live.all.next.mae * 100) / 100).toBe(0.4);
+        // the earlier version shows in the periods that reach back past 40 days, with its own figures; not in the last 30
+        expect(sv.live.d30.earlier).toEqual([]);
+        expect(sv.live.d90.earlier.map((e: any) => [e.version, Math.round(e.mae * 100) / 100])).toEqual([[old, 0.9]]);
+        expect(sv.live.d60.earlier[0].n).toBe(times.filter(t => t <= t40 && t >= now - 60 * DAY_MS).length);
+        // the comparisons are worked out per period
+        expect(Object.keys(b.comparisons.live)).toEqual(['d30', 'd60', 'd90', 'd180', 'all']);
+        expect(b.comparisons.replay.sameTests).toBeDefined();
         (autoSwgBench as any).settings = undefined;
     });
 });

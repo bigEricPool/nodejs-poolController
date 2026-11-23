@@ -160,7 +160,9 @@ export function fcAtPoints(pts: [number, number][], t: number): number | undefin
     }
     return pts[pts.length - 1][1];
 }
-const FC_RUNS_FILE = 'autoSwgBenchFc.jsonl', FC_AHEAD_DAYS = 3, FC_KEEP_DAYS = 120, FC_MAX_READING_AGE_DAYS = 10;
+const FC_RUNS_FILE = 'autoSwgBenchFc.jsonl', FC_AHEAD_DAYS = 3, FC_KEEP_DAYS = 180, FC_MAX_READING_AGE_DAYS = 10;
+// The periods the scoreboard's live figures and the comparisons are worked out for (a review every month or two looks at the last few months).
+const BOARD_PERIODS: [string, number | undefined][] = [['d30', 30], ['d60', 60], ['d90', 90], ['d180', 180], ['all', undefined]];
 // An automatic check right after SWG Assist's active model ran one (estimateAt) is that check, not a second one.
 const ESTIMATE_COVERS_MS = 10 * 60000;
 
@@ -1232,6 +1234,15 @@ class AutoSwgBench {
             return sum;
         };
         yield;
+        // the tests a model at a version was due to score: every FC test after the version's first live fit (for SWG Assist's own projection, its first
+        // score) with a test before it at least 0.3 days earlier, as scoreTest needs
+        const testTimes = archivedFcReadings().map(r => r.ts.getTime()).filter(t => isFinite(t)).sort((a, b) => a - b);
+        const scoreable = testTimes.filter((t, k) => k > 0 && t - testTimes[k - 1] > 0.3 * DAY_MS);
+        const firstAt = new Map<string, number>();
+        const note = (k: string, t: number) => { const x = firstAt.get(k); if (typeof x !== 'number' || t < x) firstAt.set(k, t); };
+        for (const f of this.readRows<BenchFitRow>(FITS_FILE)) if (!f.replay && f.fit) note(`${f.id}|${f.v}`, f.t);
+        for (const r of all) if (!r.replay && r.mode === 'live') note(`${r.id}|${r.v}`, r.t1);
+        yield;
         const variants: any[] = [];
         for (const v of s.variants) { variants.push(variantBlock(v)); yield; }
         function variantBlock(v: BenchVariant) {
@@ -1243,9 +1254,27 @@ class AutoSwgBench {
             // the band the variant would show at its next test: the 90% half-width of its own misses before it, as the app shows its range
             const fair = liveNext.filter(r => !flagsOf(r).length);
             const ownBand = fair.length >= 5 ? scoreSummary(fair.slice(-30)).halfWidth90 : undefined;
+            // the live figures over a period: the three views, the tests due and scored, and the earlier versions' figures over the same period
+            const since = firstAt.get(`${v.id}|${v.version}`);
+            const livePeriod = (days?: number) => {
+                const from = typeof days === 'number' ? now - days * DAY_MS : -Infinity;
+                const next = pick(false, 'next', headMode, days);
+                const out: any = { next: block(v, next, false, 'next'), skip: block(v, pick(false, 'skip', headMode, days), false, 'skip'), forecast: block(v, pick(false, 'next', 'forecast', days), false, 'next') };
+                out.tests = { due: typeof since === 'number' ? scoreable.filter(t => t > since && t >= from && t <= now).length : 0, scored: new Set(next.map(r => r.t)).size,
+                    since: typeof since === 'number' ? new Date(since).toISOString() : undefined };
+                const older = all.filter(r => r.id === v.id && r.v < v.version && !r.replay && r.horizon === 'next' && r.mode === headMode && r.t >= from);
+                out.earlier = Array.from(new Set(older.map(r => r.v))).sort((a, b) => b - a).map(ver => {
+                    const rs = older.filter(r => r.v === ver).sort((a, b) => a.t - b.t);
+                    const sum = scoreSummary(rs, { flagsOf: flagsOf, minGapN: sc.minGapN });
+                    return { version: ver, n: sum.n, mae: sum.mae, bias: sum.bias, halfWidth90: sum.halfWidth90, from: new Date(rs[0].t).toISOString(), to: new Date(rs[rs.length - 1].t).toISOString() };
+                });
+                return out;
+            };
+            const live: any = {};
+            for (const [k, d] of BOARD_PERIODS) live[k] = livePeriod(d);
             return {
                 id: v.id, version: v.version, label: v.label, tag: v.tag, short: shortNameOf(v, liveWindowDays()), kind: v.kind, retired: v.retired === true,
-                live: { last90: block(v, pick(false, 'next', headMode, 90), false, 'next'), all: block(v, liveNext, false, 'next'), forecast: block(v, pick(false, 'next', 'forecast'), false, 'next'), skip: block(v, pick(false, 'skip', headMode), false, 'skip') },
+                live: live,
                 replay: { next: block(v, pick(true, 'next', headMode), true, 'next'), forecast: block(v, pick(true, 'next', 'forecast'), true, 'next'), skip: block(v, pick(true, 'skip', headMode), true, 'skip') },
                 // the revised hindcast (tuning only): the live rows that have one, scored with the corrected CYA path
                 revised: (() => {
@@ -1261,15 +1290,18 @@ class AutoSwgBench {
         // the comparisons between models (AutoSwgBenchCompare.ts): the current models on the same tests, and each one-setting change, at the next
         // test with the weather that happened (live rows) and over the replay rows
         const mainId = (this.mainVariant() || {} as BenchVariant).id;
-        const comparisons: any = {};
-        for (const replay of [false, true]) {
+        // the live comparisons for each period (the replay ones over the replay's own span)
+        const comparisons: any = { live: {} };
+        const compareOver = (replay: boolean, from: number) => {
             const series: CompareSeries[] = s.variants.filter(v => !v.retired && !(replay && v.kind === 'live')).map(v => {
                 const mode = v.kind === 'live' ? 'live' : 'nowcast';
-                return { def: v, rows: all.filter(r => r.id === v.id && r.v === v.version && !!r.replay === replay && r.horizon === 'next' && r.mode === mode && !flagsOf(r).length) };
+                return { def: v, rows: all.filter(r => r.id === v.id && r.v === v.version && !!r.replay === replay && r.horizon === 'next' && r.mode === mode && r.t >= from && !flagsOf(r).length) };
             });
-            comparisons[replay ? 'replay' : 'live'] = { sameTests: sameTests(series, mainId), oneChange: oneChange(series, mainId) };
-            yield;
-        }
+            return { sameTests: sameTests(series, mainId), oneChange: oneChange(series, mainId) };
+        };
+        for (const [k, d] of BOARD_PERIODS) { comparisons.live[k] = compareOver(false, typeof d === 'number' ? now - d * DAY_MS : -Infinity); yield; }
+        comparisons.replay = compareOver(true, -Infinity);
+        yield;
         comparisons.verdict = { p: VERDICT_P, minN: VERDICT_MIN_N, minShare: SAME_TESTS_MIN_SHARE };
         let coverage: any, stabilizer: any, cya: any, chem: any;
         try {
