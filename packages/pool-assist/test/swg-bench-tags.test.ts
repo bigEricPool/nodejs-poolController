@@ -321,3 +321,30 @@ describe('model a becomes the copy', () => {
         (autoSwgBench as any).settings = undefined;
     });
 });
+
+describe('a check works from what was known when it was triggered', () => {
+    it("the SWG % entries and the liquid chlorine logged after the trigger time are not among a check's inputs", () => {
+        const T1 = new Date(2026, 10, 18, 10).getTime(), H = 3600000;
+        const base = makeTestHost();
+        testHost({
+            config: Object.assign({}, base.config, { autoSwg: () => ({ gallons: 15000, swgLbsPerDay: 1.47, shareCode: false, creditChlorineAdditions: true }) }),
+            data: Object.assign({}, base.data, {
+                swgEvents: () => [{ ts: new Date(T1 - 48 * H), ppmPerDay: 2, hrs: 10, pct: 40 }, { ts: new Date(T1 + 5 * 60000), ppmPerDay: 3, hrs: 10, pct: 60 }],
+                chlorineAdditions: () => [{ ts: new Date(T1 - 24 * H), percent: 10, ml: 1000 }, { ts: new Date(T1 + 60000), percent: 10, ml: 1000 }],
+                // SWG Assist's own % change, applied a minute after the check was triggered
+                swgHistory: () => [{ source: 'auto', appliedAt: new Date(T1 + 60000).toISOString(), appliedPct: 55 }],
+                toLocalSwgEntries: () => [{ ts: new Date(T1 + 60000).toISOString(), ppmPerDay: 2.7, hrs: 10, pct: 55 }]
+            })
+        });
+        (autoSwgBench as any).settings = undefined;
+        (autoSwgBench as any).rowCache.clear();
+        const inp = autoSwgBench.gatherInputs(T1 - 72 * H, T1);
+        expect(inp.sources.swgEntries.map((e: any) => e.pct)).toEqual([40]);
+        expect(inp.sources.chlorine.map((c: any) => c.ts)).toEqual([T1 - 24 * H]);
+        // a check an hour later sees them (the PoolMath entry within an hour of SWG Assist's own change gives way to it, as SWG Assist merges them)
+        const later = autoSwgBench.gatherInputs(T1 - 72 * H, T1 + H);
+        expect(later.sources.swgEntries.map((e: any) => e.pct)).toEqual([40, 55]);
+        expect(later.sources.chlorine.length).toBe(2);
+        (autoSwgBench as any).settings = undefined;
+    });
+});

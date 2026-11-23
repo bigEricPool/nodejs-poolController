@@ -452,8 +452,9 @@ class AutoSwgBench {
         return {
             lat: withPlace && loc && typeof loc.latitude === 'number' ? loc.latitude : undefined, lon: withPlace && loc && typeof loc.longitude === 'number' ? loc.longitude : undefined,
             gallons: gallons, cellLbsPerDay: chlor ? chlor.cellLbsPerDay : (cfg.swgLbsPerDay || 0),
-            outputHours: outputHours, cycle: cycle, swgEntries: mergeSwgEntries(own, pm),
-            chlorine: cfg.creditChlorineAdditions === false ? [] : archivedChlorineAdditions().map(a => ({ ts: a.ts.getTime(), ppm: chlorinePpm(a.percent, a.ml, gallons) })),
+            // what was logged by `to` only: a check works from what was known when it was triggered, not from a % or an addition logged during it
+            outputHours: outputHours, cycle: cycle, swgEntries: mergeSwgEntries(own, pm).filter((e: any) => !(e.ts > to)),
+            chlorine: cfg.creditChlorineAdditions === false ? [] : archivedChlorineAdditions().filter(a => a.ts.getTime() <= to).map(a => ({ ts: a.ts.getTime(), ppm: chlorinePpm(a.percent, a.ml, gallons) })),
             weather: fromSource('weather', weatherSource(), from - DAY_MS, to),
             waterTemp: fromSource('water temperature', waterTempSource(), from, to),
             pump: fromSource('pump', pumpSource(), from, to),

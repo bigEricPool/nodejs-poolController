@@ -496,7 +496,12 @@ function autoSwgSettingsKey(): string {
 
 // Resolves to a skip message (and changes nothing) when a Refresh has no new FC reading to
 // work from, otherwise undefined.
+// When the last calculation was triggered: the time every model at that check works from (the active model before the calculation, every other one in
+// the bench's check after the apply), so none of them sees what was logged during the check (benchCheck).
+let lastAutoSwgTriggerAt = 0;
 async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNote?: string): Promise<string | undefined> {
+    const triggerAt = Date.now();
+    lastAutoSwgTriggerAt = triggerAt;
     let cfg = sys.autoSwg;
     if (!cfg.shareCode) throw new ServiceParameterError('SWG Assist is not configured: shareCode is required.', 'autoSwg', 'shareCode', cfg.shareCode);
     // The in-flight target (the last apply's FC and deadline), if there's one still ahead.
@@ -558,7 +563,7 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
             if (newest < b.lastFcMs - 60000 && sys.poolMath.shareCode) await requestPoolMathRefresh();
         }
         catch (err) { logger.warn(`SWG Assist: could not bring the PoolMath archive up to date for the active model: ${err && err.message}`); }
-        return chooseEstimate([cfg.activeModel, cfg.backupModel], Date.now(), b);
+        return chooseEstimate([cfg.activeModel, cfg.backupModel], triggerAt, b);
     } : undefined;
     let result = await computeRecommendation(Object.assign(autoSwgProjectionParams(cfg, { swgStartTime: swgStartTime, swgStopTime: swgStopTime }, sunTimes), {
         shadow: shadow,
@@ -1404,8 +1409,11 @@ async function runAutoSwgAutoCheck() {
 // The Model Bench (the Pool Assist plugin) freezes its variants' fits and refreshes its CYA and acid advice: after the automatic check and after Check Now,
 // Refine, Refresh and Apply, and Apply. It only reads and writes its own files, is not waited for, and skips itself while busy. Nothing happens while the
 // plugin is not loaded.
+// The check works from the time the calculation just made was triggered (lastAutoSwgTriggerAt, when it was in the last BENCH_TRIGGER_MS), else from now.
+const BENCH_TRIGGER_MS = 10 * 60000;
 function benchCheck() {
-    poolAssistHost.emit('check', Date.now());
+    const now = Date.now();
+    poolAssistHost.emit('check', now - lastAutoSwgTriggerAt < BENCH_TRIGGER_MS ? lastAutoSwgTriggerAt : now);
 }
 
 export class StateRoute {
