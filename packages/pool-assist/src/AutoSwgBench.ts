@@ -735,6 +735,7 @@ class AutoSwgBench {
     // pool's location.
     private copyCtxs = new WeakMap<object, { dm: (t: number) => any; adds: { t: number; ppm: number }[] }>();
     private copyCtx(inp: ReturnType<AutoSwgBench['gatherInputs']>) {
+        inp = ((inp as any).base || inp);
         const c = this.copyCtxs.get(inp);
         if (c) return c;
         const loc: any = host().config.location();
@@ -792,9 +793,23 @@ class AutoSwgBench {
         }
         return out;
     }
+    // A replay's inputs with each hour's dilution from the water balance as it was known at asOf (the water log entries, salt additions and CYA tests
+    // logged by then, and the rain factor fitted from them), not as it is known now; everything else is the same inputs. The last few are kept.
+    private knownAt: { inp: object; asOf: number; x: any }[] = [];
+    private asKnownAt(inp: ReturnType<AutoSwgBench['gatherInputs']>, asOf: number): ReturnType<AutoSwgBench['gatherInputs']> {
+        const hit = this.knownAt.find(k => k.inp === inp && k.asOf === asOf);
+        if (hit) return hit.x;
+        const bal = inp.cyaPathAt(Math.min(asOf, Date.now())).water;
+        const rows = inp.rows.map(r => Object.assign({}, r, { dil: bal ? balanceFactor(bal, r.t - HOUR_MS, r.t) : undefined }));
+        const x: any = Object.assign({}, inp, { rows: rows, base: (inp as any).base || inp });
+        this.knownAt.push({ inp: inp, asOf: asOf, x: x });
+        if (this.knownAt.length > 4) this.knownAt.shift();
+        return x;
+    }
     // SWG Assist's own calculation (host shared swgAssistProjector), one data snapshot per input set. Undefined before njsPC has set it up.
     private projectors = new WeakMap<object, ((asOf: number, dataAsOf?: number) => Promise<any>) | null>();
     private projectorFor(inp: ReturnType<AutoSwgBench['gatherInputs']>) {
+        inp = ((inp as any).base || inp);
         if (!this.projectors.has(inp)) {
             let p: any = null;
             try { const sh: any = host().shared; p = sh && typeof sh.swgAssistProjector === 'function' ? sh.swgAssistProjector() || null : null; } catch (err) { p = null; }
@@ -1077,13 +1092,16 @@ class AutoSwgBench {
                 const cache = new Map<number, BenchFitRow | undefined>();
                 for (const x of tests) {
                     const check = lastCheckBefore(x.r.t);
-                    if (!cache.has(check)) { const f = await this.fitAt(v, inp, check, true); cache.set(check, f); if (f) fits.push(f); }
+                    // a model with the water balance: the fit with the balance as it was known at its check, the score with it as known at the test
+                    // (as live scoring has it); every other input is cut at those times already
+                    if (!cache.has(check)) { const f = await this.fitAt(v, v.dilution ? this.asKnownAt(inp, check) : inp, check, true); cache.set(check, f); if (f) fits.push(f); }
                     const fit = cache.get(check);
-                    if (fit && fit.fit) scores.push(...(await this.scoreTest(v, inp, x.k, fit, true)));
+                    if (fit && fit.fit) scores.push(...(await this.scoreTest(v, v.dilution ? this.asKnownAt(inp, x.r.t) : inp, x.k, fit, true)));
                     this.replayState.done++;
                     await yieldIfDue();
                 }
             }
+            this.knownAt = [];
             this.rewriteRows(FITS_FILE, r => !r.replay);
             await yieldIfDue();
             this.rewriteRows(SCORES_FILE, r => !r.replay);

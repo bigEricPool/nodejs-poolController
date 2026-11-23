@@ -9,7 +9,7 @@ import * as path from 'path';
 import { autoSwgBench, normalizeVariant } from '../src/AutoSwgBench';
 import { makeTestHost, testHost } from './helpers/setup';
 import { fcLineName } from '../src/AutoSwgBenchHistorySource';
-import { assignTags, BenchVariant, DAY_MS, DEFAULT_VARIANTS, EXACT_VARIANT, plainPath, shortNameOf, VARIANT_TAGS } from '../src/AutoSwgBenchModel';
+import { assignTags, BenchVariant, DAY_MS, DEFAULT_VARIANTS, EXACT_VARIANT, inputStarts, plainPath, shortNameOf, VARIANT_TAGS } from '../src/AutoSwgBenchModel';
 import { dayModels, livePath } from '../src/AutoSwgBenchSim';
 
 const m = (id: string, tag?: string): BenchVariant => Object.assign({ id, version: 1, kind: 'plain', windowDays: 14 } as BenchVariant, tag ? { tag } : {});
@@ -289,6 +289,35 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
             expect(((await autoSwgBench.lineAt('plain14', plain.version + 1, now, [now])) as any).unavailable).toMatch(/no fit/);
         }
         finally { bench.warmFor = real.warmFor; bench.gatherInputsAsync = real.gather; bench.settings = undefined; }
+    });
+    it("a replay uses the water balance as it was known at each check (fits) and at each test (scores), for the models with it", async () => {
+        const inp: any = setUp();
+        const bench: any = autoSwgBench;
+        inp.starts = inputStarts(inp.rows); inp.cyaSrc = { tests: [{ t: readings[0].t, ppm: 70 }], path: () => () => 70 }; inp.skipFit = () => false;
+        // a stand-in balance whose factor depends on when it was worked out: by asOf the concentration rose asOf/1e12 a row
+        inp.cyaPathAt = (asOf: number) => ({ water: { t: inp.rows.map((r: any) => r.t), logConc: inp.rows.map((r: any, i: number) => i * asOf / 1e15) } });
+        const k1 = bench.asKnownAt(inp, now), k2 = bench.asKnownAt(inp, now - DAY_MS);
+        expect(k1.rows[5].dil).toBeCloseTo(Math.exp(now / 1e15), 12);
+        expect(k2.rows[5].dil).toBeCloseTo(Math.exp((now - DAY_MS) / 1e15), 12);
+        expect(bench.asKnownAt(inp, now)).toBe(k1);                       // kept
+        expect([k1.readings, k1.base, k1.rows === inp.rows]).toEqual([inp.readings, inp, false]);
+        expect(bench.projectorFor(k1)).toBe(bench.projectorFor(inp));     // one SWG Assist calculation per input set, not per copy
+        // in a replay: asked at the checks and the tests, only for the models with the water balance
+        const real = { asKnownAt: bench.asKnownAt, warmFor: bench.warmFor, gather: bench.gatherInputsAsync };
+        const asked: string[] = [];
+        bench.asKnownAt = function (i: any, t: number) { asked.push(String(t)); return real.asKnownAt.call(bench, i, t); };
+        bench.warmFor = async () => { };
+        bench.gatherInputsAsync = async () => inp;
+        try {
+            await bench.runReplay(readings[6].t);
+            expect(bench.replayState.error).toBeUndefined();
+
+            const dil = autoSwgBench.getSettings().variants.filter(v => !v.retired && v.kind !== 'live' && v.dilution).length;
+            const tests = readings.filter((r, k) => k > 0 && r.t >= readings[6].t);
+            expect(asked.length).toBeGreaterThanOrEqual(dil * tests.length);   // each test at least once per such model
+            for (const r of tests) expect(asked).toContain(String(r.t));
+        }
+        finally { Object.assign(bench, { asKnownAt: real.asKnownAt, warmFor: real.warmFor, gatherInputsAsync: real.gather }); bench.settings = undefined; bench.replayState = { running: false }; bench.knownAt = []; }
     });
     it('without a record of the run in force the exact model logs nothing', () => {
         const inp = setUp();
