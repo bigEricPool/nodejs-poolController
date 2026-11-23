@@ -110,34 +110,3 @@ export async function chooseEstimate(models: string[], asOf: number, b: BuiltInN
     return { skipped: skipped };
 }
 
-// The Water panel's FC line with each apply an active model drove drawn as that model's run instead of the built-in calculation's: the built-in
-// points of that apply's run (`run` = the apply's time) are dropped, and the model's run that drove it (outputs.control.run) is put in from its test
-// up to the next apply (or now), under the same run id. Applies the built-in calculation drove keep their points. Never throws.
-export function withModelRuns<P extends { t: number; fc: number; kind: string; run: number }>(points: P[], records: any[], now: number, reg: CapabilityRegistry = capabilities): P[] {
-    try {
-        const applies = records.filter(r => r && r.source === 'auto' && typeof r.appliedAt === 'string').map(r => new Date(r.appliedAt).getTime()).filter(t => isFinite(t)).sort((a, b) => a - b);
-        const from = points.length ? points.reduce((m, p) => Math.min(m, p.t), Infinity) : now;
-        const driven = records.filter(r => r && r.source === 'auto' && r.drivenBy && typeof r.appliedAt === 'string' && r.outputs && r.outputs.control && r.outputs.control.run
-            && new Date(r.appliedAt).getTime() >= from - 86400000);
-        if (!driven.length) return points;
-        const replaced = new Set<number>();
-        const added: P[] = [];
-        for (const d of driven) {
-            const m = parseModelRef(d.drivenBy);
-            if (!m) continue;
-            const impl: any = reg.get(m.id, '1.0');
-            if (!impl || typeof impl.runs !== 'function') continue;
-            const id = new Date(d.appliedAt).getTime(), runT = new Date(d.outputs.control.run).getTime();
-            const runs: any[] = impl.runs(runT - 60000, runT + 60000, m.variant) || [];
-            const r = runs.sort((a, b) => Math.abs(a.run - runT) - Math.abs(b.run - runT))[0];
-            if (!r || !Array.isArray(r.points)) continue;
-            const next = applies.find(t => t > id);
-            const end = Math.min(typeof next === 'number' ? next : now, now);
-            replaced.add(id);
-            for (const p of r.points) if (p.t <= end && typeof p.fc === 'number') added.push({ t: p.t, fc: Math.round(p.fc * 100) / 100, kind: 'hourly', run: id } as any);
-        }
-        if (!replaced.size) return points;
-        return points.filter(p => !replaced.has(p.run)).concat(added).sort((a, b) => a.t - b.t);
-    }
-    catch (err) { return points; }
-}

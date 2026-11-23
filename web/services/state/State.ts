@@ -31,7 +31,7 @@ import { config } from "../../../config/Config";
 
 import { ServiceParameterError } from "../../../controller/Errors";
 import { fetchShadowInput, readShadow, recordShadow, ShadowFetch, SHADOW_KEEP_DAYS, SHADOW_MAX_AGE_MS } from "../../../controller/SwgAssistShadow";
-import { BuiltInNumbers, chooseEstimate, withModelRuns } from "../../../controller/SwgAssistEstimator";
+import { BuiltInNumbers, chooseEstimate } from "../../../controller/SwgAssistEstimator";
 import { buildCombinedHistory, buildProjectionAccuracy, buildTune, buildWhatIfSweep, cachedPageHtml, computeRecommendation, computeSwgCapacity, formatLocalDateTime, latestCheckMs, minutesToHHMM, missedScheduledCheck, nextScheduledCheck, nextWindowStartAfter, releaseCalculationCaches } from "../../../controller/AutoSwgService";
 import type { AutoSwgParams, PageReadings } from "../../../controller/AutoSwgService";
 import { appendTuneHistory, markLastTuneApplied, markLastTuneHeld, readTuneHistory } from "../../../controller/AutoSwgTuneHistory";
@@ -1473,8 +1473,8 @@ export class StateRoute {
                 const history = readAutoSwgHistory();
                 const steps = buildSteps(history, { enabled: cfg.enabled, controlMode: cfg.controlMode, fcLow: cfg.fcLow, fcHigh: cfg.fcHigh, targetFc: cfg.targetFc, awayEnabled: cfg.awayEnabled, awayTargetFc: cfg.awayTargetFc },
                     from, Date.now(), rangeSince(history, cfg.controlModeSince));
-                // with an active model, the applies it drove are drawn as its runs (SwgAssistEstimator.ts)
-                return res.status(200).send({ units: 'ppm', days: days, tests: tests, projection: withModelRuns(projectionLog.read(days), history, Date.now()), steps: steps });
+                // the projection log is the line of whatever drove each run: the built-in calculation or the active model (AutoSwgProjection.ts modelPoints)
+                return res.status(200).send({ units: 'ppm', days: days, tests: tests, projection: projectionLog.read(days), steps: steps });
             }
             catch (err) { next(err); }
         });

@@ -30,7 +30,7 @@ export const MODULES: CapabilityDecl[] = [
         impl: FORECAST_IMPL
     },
     {
-        id: 'model.fc.bench', kind: 'model', version: '1.2', label: 'The bench\'s FC loss models',
+        id: 'model.fc.bench', kind: 'model', version: '1.3', label: 'The bench\'s FC loss models',
         needs: [need('source.poolmath.log'), need('source.chlorinator.log'), need('source.weather.hours', true), need('source.weather.forecast', true),
             need('source.waterTemp.hours', true), need('source.pump.hours', true), need('source.solarTemp.hours', true), need('source.waterLog', true), need('model.cya', true)],
         // the FC model contract (HostApi FcProjectionModel); `variant` is a variant id, the main one when left out
@@ -42,7 +42,9 @@ export const MODULES: CapabilityDecl[] = [
             // 1.1: SWG Assist's shadow model reads this (design section 15)
             controlInput: (asOf: number, variant?: string) => autoSwgBench.controlInputOf(asOf, variant),
             // 1.2: SWG Assist's active model reads this; it runs a check now and gives that run
-            estimate: (asOf: number, variant?: string) => autoSwgBench.estimateAt(asOf, variant)
+            estimate: (asOf: number, variant?: string) => autoSwgBench.estimateAt(asOf, variant),
+            // 1.3: SWG Assist's projection log reads the line of each run a model drove
+            lineAt: (variant: string, version: number, run: number, times: number[]) => autoSwgBench.lineAt(variant, version, run, times)
         }
     },
     {

@@ -55,6 +55,10 @@ export interface FcProjectionModel {
     // 1.2: what SWG Assist's active model gives it (controller/SwgAssistEstimator.ts): the model works its numbers out now, as of asOf, from what is
     // known now, instead of handing over a run made at an earlier check. SWG Assist waits for it (within a time limit) and falls back without it.
     estimate?(asOf: number, variant?: string): Promise<Estimate>;
+    // 1.3: the line of a run that drove SWG Assist, for SWG Assist's projection log (AutoSwgProjection.ts): the FC the run made at `run` (the variant
+    // at `version`, its fit frozen then) expects at each of `times`, from the test it started from and through what happened since. Times before
+    // that test are left out; a time it cannot work out is left out too (asked again later).
+    lineAt?(variant: string, version: number, run: number, times: number[]): Promise<{ t: number; fc: number }[] | { unavailable: string }>;
 }
 // SWG Assist's burn and projected FC as of asOf, knowing only the FC tests logged by dataAsOf when given (State.ts swgAssistProjector).
 export type SwgAssistProjectorFn = (asOf: number, dataAsOf?: number) => Promise<{ fc: number; burn: number; weight: number; reading: { t: number; fc: number } } | undefined>;

@@ -9,7 +9,7 @@ import * as path from 'path';
 import { autoSwgBench, normalizeVariant } from '../src/AutoSwgBench';
 import { makeTestHost, testHost } from './helpers/setup';
 import { fcLineName } from '../src/AutoSwgBenchHistorySource';
-import { assignTags, BenchVariant, DAY_MS, DEFAULT_VARIANTS, EXACT_VARIANT, shortNameOf, VARIANT_TAGS } from '../src/AutoSwgBenchModel';
+import { assignTags, BenchVariant, DAY_MS, DEFAULT_VARIANTS, EXACT_VARIANT, plainPath, shortNameOf, VARIANT_TAGS } from '../src/AutoSwgBenchModel';
 import { dayModels, livePath } from '../src/AutoSwgBenchSim';
 
 const m = (id: string, tag?: string): BenchVariant => Object.assign({ id, version: 1, kind: 'plain', windowDays: 14 } as BenchVariant, tag ? { tag } : {});
@@ -244,15 +244,41 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         }
         finally { bench.runCheck = realRun; bench.gateOpen = realGate; bench.estimatedAt = undefined; bench.settings = undefined; }
     });
-    it("when an active model set the %, the exact model still takes the built-in calculation's own burn", () => {
+    it("when an active model set the %, the exact model (SWG Assist as it ran) takes that model's burn", () => {
         const saved = record.outputs;
         record.outputs = Object.assign({}, saved, { avgConsumptionPpmPerDay: 3.1, control: { model: 'model.fc.bench:plain14', builtIn: { fcNow: 8.4, burnPerDay: 1.8, maintenancePct: 30 } } }) as any;
         try {
             const inp = setUp();
             (autoSwgBench as any).fcProjections(inp, [], now);
-            expect(autoSwgBench.fcRuns(EXACT_VARIANT, now - DAY_MS, now + DAY_MS)[0].b24).toBe(1.8);
+            expect(autoSwgBench.fcRuns(EXACT_VARIANT, now - DAY_MS, now + DAY_MS)[0].b24).toBe(3.1);
         }
         finally { record.outputs = saved; (autoSwgBench as any).settings = undefined; }
+    });
+    it("the line of a run a model drove (lineAt): its fit frozen at that check, from its test through what the cell made since", async () => {
+        const inp = setUp();
+        const bench: any = autoSwgBench;
+        const real = { warmFor: bench.warmFor, gather: bench.gatherInputsAsync };
+        bench.warmFor = async () => { };
+        bench.gatherInputsAsync = async () => inp;
+        try {
+            const vs = autoSwgBench.getSettings().variants;
+            const plain = vs.find(v => v.id === 'plain14')!, copyV = vs.find(v => v.id === 'live')!;
+            const fits = (await Promise.all([plain, copyV].map(v => bench.fitAt(v, inp, now, false)))).filter((x: any) => x);
+            bench.appendRows('autoSwgBenchFits.jsonl', fits);
+            const times = [last.t - H, now - 3 * H, now - H, now];
+            // the plain average: its path from the test with the rate frozen at the check
+            const pts: [number, number][] = [];
+            plainPath(plain, fits[0].fit.b, inp.rows, last.t, last.fc, now, (i: number) => inp.rows[i].dil, (t: number, fc: number) => { pts.push([t, fc]); });
+            const got: any = await autoSwgBench.lineAt('plain14', plain.version, now, times);
+            expect(got.map((p: any) => p.t)).toEqual([now - 3 * H, now - H, now]);   // the time before the test is left out
+            expect(got[2].fc).toBeCloseTo(pts[pts.length - 1][1], 2);
+            // the copy: SWG Assist's own calculation at each time (the stand-in gives 8.1)
+            expect(((await autoSwgBench.lineAt('live', copyV.version, now, [now - H, now])) as any).map((p: any) => p.fc)).toEqual([8.1, 8.1]);
+            // no fit from that check, or SWG Assist's own projection: why not
+            expect(((await autoSwgBench.lineAt('plain14', plain.version, now - H, [now])) as any).unavailable).toMatch(/no fit/);
+            expect(((await autoSwgBench.lineAt('plain14', plain.version + 1, now, [now])) as any).unavailable).toMatch(/no fit/);
+        }
+        finally { bench.warmFor = real.warmFor; bench.gatherInputsAsync = real.gather; bench.settings = undefined; }
     });
     it("an inactive model: kept at its version, left out of the checks (no fit, no logged run, not an estimate), and run by a replay", async () => {
         const inp = setUp();

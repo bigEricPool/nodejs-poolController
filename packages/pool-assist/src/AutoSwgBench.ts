@@ -726,6 +726,50 @@ class AutoSwgBench {
         const gross = plainRate(inp.intervals, t, 14), net = plainRate(inp.intervals, t, 14, iv => intervalDilution(iv, inp.rows));
         return typeof gross === 'number' && typeof net === 'number' ? gross - net : 0;
     }
+    // The line of a run that drove SWG Assist (FC model contract 1.3, for SWG Assist's projection log): the variant's fit frozen at that check (`run`, a
+    // non-replay fit row at `version`), from the test the run started from, through what the cell made since. The copy asks SWG Assist's own
+    // calculation at each time knowing the tests up to the start (as its scores do); the plain averages and the models follow their paths.
+    public async lineAt(variant: string, version: number, run: number, times: number[]): Promise<{ t: number; fc: number }[] | { unavailable: string }> {
+        const v = this.getSettings().variants.find(x => x.id === variant);
+        if (!v) return { unavailable: `the bench has no model ${variant}` };
+        const fit = this.readRows<BenchFitRow>(FITS_FILE).find(r => !r.replay && r.id === variant && r.v === version && r.t === run);
+        if (!fit || !fit.fit) return { unavailable: `${variant} v${version} has no fit from the check of ${new Date(run).toISOString()}` };
+        const want = times.filter(t => typeof t === 'number' && isFinite(t)).sort((a, b) => a - b);
+        if (!want.length) return [];
+        const to = Math.max(run, want[want.length - 1]);
+        const from = Math.min(run, want[0]) - (this.maxFitDays() + 20) * DAY_MS;
+        await this.warmFor(from, to);
+        const inp = await this.gatherInputsAsync(from, to);
+        const start = typeof fit.fit.from === 'number' ? inp.readings.find(r => r.t === fit.fit.from) : inp.readings.filter(r => r.t <= run).pop();
+        if (!start) return { unavailable: `the test ${variant}'s run started from is not in the inputs` };
+        const at = want.filter(t => t >= start.t);
+        const out: { t: number; fc: number }[] = [];
+        if (v.kind === 'copy') {
+            const proj = this.projectorFor(inp);
+            if (!proj) return { unavailable: 'SWG Assist\'s calculation is not set up yet' };
+            for (const t of at) {
+                const p = t === start.t ? { fc: start.fc, reading: { t: start.t } } : await proj(t, start.t + 1000);
+                if (!p || p.reading.t !== start.t) continue;
+                const fc = p.fc + (v.dilution && t > start.t ? this.liveDilutionAdj(inp, start.t, start.fc, t) : 0);
+                out.push({ t: t, fc: Math.round(Math.max(0, fc) * 100) / 100 });
+                await yieldIfDue();
+            }
+            return out;
+        }
+        if (v.kind === 'live') return { unavailable: `${variant} is SWG Assist's own projection` };
+        const pts: [number, number][] = [[start.t, start.fc]];
+        const trace = (t: number, fc: number) => { pts.push([t, fc]); };
+        const end = at[at.length - 1];
+        if (v.kind === 'plain' || fit.fit.fallback) plainPath(v, fit.fit.b, inp.rows, start.t, start.fc, end, i => inp.rows[i].dil, trace);
+        else projectLoss(v, fit.fit, inp.rows, inp.cyaSrc, fit.t, start.t, start.fc, end, undefined, trace);
+        const last = pts[pts.length - 1][0];
+        for (const t of at) {
+            if (t > last) break;
+            const fc = fcAtPoints(pts, t);
+            if (typeof fc === 'number') out.push({ t: t, fc: Math.round(fc * 100) / 100 });
+        }
+        return out;
+    }
     // SWG Assist's own calculation (host shared swgAssistProjector), one data snapshot per input set. Undefined before njsPC has set it up.
     private projectors = new WeakMap<object, ((asOf: number, dataAsOf?: number) => Promise<any>) | null>();
     private projectorFor(inp: ReturnType<AutoSwgBench['gatherInputs']>) {
@@ -757,9 +801,8 @@ class AutoSwgBench {
         const run = points.reduce((m, p) => Math.max(m, p.run), -Infinity);
         const rec = readAutoSwgHistory().find((r: any) => r && r.source === 'auto' && typeof r.appliedAt === 'string' && new Date(r.appliedAt).getTime() === run);
         const o = rec && rec.outputs;
-        // the built-in calculation's own burn: when an active model set the %, the record's burn is that model's and its own is kept in control.builtIn
-        const own = o && o.control && o.control.builtIn && typeof o.control.builtIn.burnPerDay === 'number' ? o.control.builtIn.burnPerDay : undefined;
-        const burn = typeof own === 'number' ? own : o && typeof o.avgConsumptionPpmPerDay === 'number' ? o.avgConsumptionPpmPerDay : undefined;
+        // the burn of whatever drove the run: the built-in calculation's, or the active model's (the projection log is that run's line either way)
+        const burn = o && typeof o.avgConsumptionPpmPerDay === 'number' ? o.avgConsumptionPpmPerDay : undefined;
         if (typeof burn !== 'number') return undefined;
         const weight = typeof o.projectionWeight === 'number' ? o.projectionWeight : simSettingsFrom(host().config.autoSwg()).projectionWeight;
         const mine = points.filter(p => p.run === run).sort((a, b) => a.t - b.t);

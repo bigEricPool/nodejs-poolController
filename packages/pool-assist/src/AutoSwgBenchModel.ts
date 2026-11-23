@@ -550,7 +550,7 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     { id: 'sun-ph-45', version: 1, kind: 'model', sun: 'pool', fcTerm: 'none', ph: true, fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Pool sun plus pH (the regression), 45-day fit' },
     { id: 'sun-cya-45-dil', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', dilution: true, label: 'Pool sun x FC/CYA plus the water balance, 45-day fit' },
     // 2026-11-22: SWG Assist's own projection as a model of its own, a step toward choosing the model SWG Assist uses
-    { id: EXACT_VARIANT, version: 1, kind: 'live', label: 'SWG Assist\'s own projection (exact, as it logged it)' },
+    { id: EXACT_VARIANT, version: 1, kind: 'live', label: 'SWG Assist\'s projection as it ran (the built-in calculation or the active model in use at each check)' },
 ];
 
 // Model a (id 'live') as stored before version 2 was SWG Assist's own projection (kind live). It becomes the bench's copy of the calculation, at the

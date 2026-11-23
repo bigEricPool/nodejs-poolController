@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../logger/Logger', () => ({ logger: { error: () => {}, warn: () => {}, info: () => {}, verbose: () => {}, debug: () => {}, silly: () => {} } }));
 
 import { AutoSwgParams, ArchivedHistory, computeRecommendation } from '../../controller/AutoSwgService';
-import { chooseEstimate, EstimateChoice, fetchEstimate, parseModelRef, withModelRuns } from '../../controller/SwgAssistEstimator';
+import { chooseEstimate, EstimateChoice, fetchEstimate, parseModelRef } from '../../controller/SwgAssistEstimator';
 import { CapabilityRegistry } from '../../controller/plugins/Registry';
 
 const DAY = 86400000, H = 3600000;
@@ -140,28 +140,4 @@ describe('the check with an active model', () => {
         await computeRecommendation(Object.assign({}, bandParams, { asOf: new Date(lastFc.ts.getTime() + H), estimator: async () => { asked = true; return { skipped: [] }; } }), HTML, [], undefined, archive);
         expect(asked).toBe(false);
     }, 60000);
-});
-
-describe("the Water panel's line for the applies a model drove", () => {
-    const T0 = Date.UTC(2026, 10, 20, 12);
-    const points = [
-        { t: T0 - DAY, fc: 8, kind: 'after', run: T0 - DAY }, { t: T0 - DAY + H, fc: 7.9, kind: 'hourly', run: T0 - DAY },
-        { t: T0, fc: 7.5, kind: 'before', run: T0 - DAY },
-        { t: T0, fc: 7.6, kind: 'after', run: T0 }, { t: T0 + H, fc: 7.5, kind: 'hourly', run: T0 },
-    ];
-    const records = [
-        { source: 'auto', appliedAt: new Date(T0 - DAY).toISOString() },
-        { source: 'auto', appliedAt: new Date(T0).toISOString(), drivenBy: 'model.fc.bench:sun', outputs: { control: { run: new Date(T0 - 30000).toISOString() } } },
-    ];
-    it("the driven apply's built-in points are replaced by the model's run up to now; the others stay", () => {
-        let asked: any[] = [];
-        const r = reg(async () => ({}), '1.2', { runs: (a: number, b: number, v: string) => { asked.push(v); return [{ run: T0 - 30000, points: [{ t: T0 - 6 * H, fc: 8.5 }, { t: T0, fc: 7.2 }, { t: T0 + H, fc: 7.1 }, { t: T0 + 5 * H, fc: 6.8 }] }]; } });
-        const out = withModelRuns(points as any[], records, T0 + 2 * H, r);
-        expect(asked).toEqual(['sun']);
-        expect(out.filter(p => p.run === T0 - DAY).length).toBe(3);
-        expect(out.filter(p => p.run === T0).map(p => [p.t, p.fc])).toEqual([[T0 - 6 * H, 8.5], [T0, 7.2], [T0 + H, 7.1]]);
-    });
-    it('without the model (its plugin not loaded) the built-in points stay', () => {
-        expect(withModelRuns(points as any[], records, T0 + 2 * H, new CapabilityRegistry(0))).toEqual(points);
-    });
 });
