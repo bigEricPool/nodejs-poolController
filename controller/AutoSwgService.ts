@@ -57,6 +57,7 @@ import type { SuperChlorRun } from './AutoSwgSuperChlor';
 import { cycleGenerationPpm, readFaultHours, readPowerEvents } from './AutoSwgCycleCount';
 import type { PowerEvent } from './ChlorinatorUsage';
 import { sameReading, ShadowFetch, ShadowResult } from './SwgAssistShadow';
+import { BuiltInNumbers, EstimateChoice } from './SwgAssistEstimator';
 
 // How old the newest FC reading can be before the result says its projection is mostly
 // extrapolation.
@@ -238,6 +239,9 @@ export interface AutoSwgParams {
     chlorCycle?: { id?: number; cycleHours: number; restartsOnPower: boolean; burstFirst: boolean };
     // The shadow model's control input (SwgAssistShadow.ts), live checks only: worked out beside the applied %, never in place of it.
     shadow?: ShadowFetch;
+    // The active model (SwgAssistEstimator.ts), live checks only: asked for the FC now and the burn once the newest test is known; what it gives takes
+    // the place of the built-in numbers for every decision. Not recorded in the history's inputs.
+    estimator?: (b: BuiltInNumbers) => Promise<EstimateChoice>;
     // The chlorinator's power events. Read from data/chlorinatorPowerLog.jsonl when not given; tests pass their own. Never recorded in the history's inputs.
     powerEvents?: PowerEvent[];
     // The starts (ms) of the clock hours in which the cell reported a fault (CELL_FAULT, see AutoSwgCycleCount.ts): their conduction is not credited. Read
@@ -286,6 +290,7 @@ export interface AutoSwgResult {
     // highest running average over the last AWAY_SUGGEST_LOOKBACK_DAYS days (peakBurnPpmPerDay, at the reading peakAt) it came from.
     awayBasis?: { burnPpmPerDay: number; maintenancePct: number; asOf: string; peakBurnPpmPerDay: number; peakAt: string; suggestedMultiplier: number };
     shadow?: ShadowResult;                   // what the shadow model would have set (only when params.shadow was given)
+    control?: AutoSwgControl;                // which model's numbers drove this check (only when params.estimator was given)
     bandStaleAt?: string;                    // the same: ISO time the last reading is BAND_STALE_DAYS old, when the hold ends whatever the projection says
     fcModelChange: number;           // the modelled FC change since the last reading, before weighting (generated minus consumed)
     fcAdded: number;                 // liquid chlorine added since the last reading (ppm), with what super chlorinate made over the SWG entries
@@ -1050,6 +1055,15 @@ export function computeSwgCapacity(p: { gallons: number; swgLbsPerDay: number; s
     return { ppmPerDayAtFull: ppmPerDayAtFullDuty(p.gallons, p.swgLbsPerDay, hours), hours };
 }
 
+// Which numbers drove a live check with an active model chosen (SwgAssistEstimator.ts): the model (absent: the built-in calculation, after every model
+// in line was skipped), its numbers, why the ones before it were not used, and the built-in numbers beside them.
+export interface AutoSwgControl {
+    model?: string; basis?: string; version?: number; run?: string;
+    skipped?: { model: string; reason: string }[];
+    fcNow: number; burnPerDay: number; maintenancePct: number;
+    builtIn: { fcNow: number; burnPerDay: number; maintenancePct: number };
+}
+
 export async function computeRecommendation(params: AutoSwgParams, html?: string, localSwgEntries: LocalSwgEntry[] = [], onPageParsed?: (page: PageReadings) => void, archive?: ArchivedHistory): Promise<AutoSwgResult> {
     const rationale: string[] = [];
     const swgStart = parseTimeOfDay(params.swgStartTime);
@@ -1436,7 +1450,35 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     const addedSinceReading = liquidSinceReading + superChlorSinceReading;
     const modelChange = swgGeneratedSinceReading - (avgPerDay * elapsedEq);
     let projectedCurrentFc = lastFc.value + effectiveWeight * modelChange + addedSinceReading;
+    const builtInFc = projectedCurrentFc, builtInBurn = avgPerDay, builtInMaint = recommendedPct;
     rationale.push(`Projected current FC: ${projectedCurrentFc.toFixed(2)} ppm (last reading ${lastFc.value} ppm, ${elapsedDays.toFixed(2)} days ago${daylight ? ` = ${elapsedEq.toFixed(2)} days of consumption, daylight-weighted` : ''}; minus ${(avgPerDay * elapsedEq).toFixed(2)} ppm consumed; plus ${swgGeneratedSinceReading.toFixed(2)} ppm generated${liquidSinceReading > 0 ? `; plus ${liquidSinceReading.toFixed(2)} ppm of liquid chlorine added` : ''}${Math.abs(superChlorSinceReading) >= 0.005 ? `; ${superChlorSinceReading >= 0 ? 'plus' : 'minus'} ${Math.abs(superChlorSinceReading).toFixed(2)} ppm for super chlorinate` : ''}${effectiveWeight < 1 ? `; only ${Math.round(effectiveWeight * 100)}% of the modelled change is applied (Projection Weighting${effectiveWeight < baseWeight ? `, reduced because the last reading is ${elapsedDays.toFixed(1)} days old` : ''})` : ''}).`);
+    // The active model (SwgAssistEstimator.ts): on a live check with one chosen, its FC now and burn take the place of the built-in ones above for every
+    // decision below (range control, the target, Away protection, the storm and outage response, the maintenance %). The built-in numbers are kept in
+    // control.builtIn, and the line ahead of the model's run is used for when a hold above the range ends.
+    let control: AutoSwgControl | undefined;
+    let modelPoints: { t: number; fc: number }[] | undefined;
+    if (params.estimator && typeof asOfMs === 'undefined') {
+        let choice: EstimateChoice;
+        try { choice = await params.estimator({ lastFcMs: lastFc.ts.getTime(), fcNow: builtInFc, burnPerDay: builtInBurn }); }
+        catch (err) { choice = { skipped: [{ model: '', reason: `the estimate failed: ${err && err.message}` }] }; }
+        const why = choice.skipped.map(x => `${x.model || 'the model'}: ${x.reason}`).join('; ');
+        if (choice.input) {
+            avgPerDay = choice.input.burnPerDay;
+            projectedCurrentFc = choice.input.fcNow;
+            if (maxDailyPpmAtFull > 0) recommendedPct = Math.max(0, Math.min(100, (avgPerDay / maxDailyPpmAtFull) * 100));
+            modelPoints = Array.isArray(choice.points) ? choice.points : undefined;
+            rationale.push(`Active model ${choice.basis || choice.model}: FC now ${projectedCurrentFc.toFixed(2)} ppm and a burn of ${avgPerDay.toFixed(2)} ppm/day (maintenance ${recommendedPct.toFixed(1)}%), in place of the built-in ${builtInFc.toFixed(2)} ppm and ${builtInBurn.toFixed(2)} ppm/day (${builtInMaint.toFixed(1)}%). Everything below is worked out from the model's numbers.${why ? ` Not used first: ${why}.` : ''}`);
+        }
+        else rationale.push(`NOTE: No model's numbers could be used, so the built-in calculation's are (${why || 'none was chosen'}).`);
+        const r2 = (x: number) => Math.round(x * 100) / 100;
+        control = {
+            model: choice.model, basis: choice.basis, version: choice.version, skipped: choice.skipped.length ? choice.skipped : undefined,
+            fcNow: r2(projectedCurrentFc), burnPerDay: r2(avgPerDay), maintenancePct: Math.round(recommendedPct * 10) / 10,
+            run: choice.input ? new Date(choice.input.run).toISOString() : undefined,
+            builtIn: { fcNow: r2(builtInFc), burnPerDay: r2(builtInBurn), maintenancePct: Math.round(builtInMaint * 10) / 10 }
+        };
+    }
+
     // With the last reading this old, the projection is mostly extrapolation from an
     // average -- worth saying so rather than presenting it with the same confidence as one
     // anchored to a recent test.
@@ -1849,6 +1891,7 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     delete inputsUsed.superChlorRuns;
     delete inputsUsed.powerEvents;
     delete inputsUsed.shadow;   // the shadow model's input is recorded in its own log, not in the history's inputs
+    delete inputsUsed.estimator;   // the active model's numbers are recorded in `control`
     delete inputsUsed.faultHours;
     delete inputsUsed.onIntervals;
     delete inputsUsed.storm;
@@ -1862,6 +1905,12 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
             taperStart: typeof params.projectionTaperStartDays === 'number' ? params.projectionTaperStartDays : 3, taperEnd: typeof params.projectionTaperEndDays === 'number' ? params.projectionTaperEndDays : 0,
             level: params.band.high - BAND_RELEASE_PPM, dayEq: dayEquivalents
         });
+        // with an active model, its own line says when FC falls to the release level (it reaches 3 days ahead; beyond that it is not known)
+        if (modelPoints) {
+            const level = params.band.high - BAND_RELEASE_PPM;
+            const hit = modelPoints.find(p => p.t >= rightNow.getTime() && p.fc <= level);
+            bandReachAt = hit ? new Date(hit.t) : undefined;
+        }
     }
 
     // The shadow model's record: its % beside the applied one, or why its numbers were not used. It is not read by anything that sets the SWG.
@@ -1870,11 +1919,13 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
         const so: Partial<ShadowResult> = shadowOut || { fallback: params.shadow.fallback || (bandResult ? 'it gave no control input' : 'range control is not in use (the target mode, or Away protection)') };
         shadow = Object.assign({ model: params.shadow.model, at: rightNow.toISOString() }, so, {
             appliedPct: roundDutyCyclePct(recommendedPctForTarget), appliedMode: bandResult ? bandResult.mode : undefined,
-            builtInFcNow: Math.round(projectedCurrentFc * 100) / 100, builtInBurnPerDay: Math.round(avgPerDay * 100) / 100
+            builtInFcNow: Math.round(builtInFc * 100) / 100, builtInBurnPerDay: Math.round(builtInBurn * 100) / 100,
+            drivenBy: control && control.model ? control.basis || control.model : undefined
         });
     }
     return {
         shadow: shadow,
+        control: control,
         currentPct: latestSwg.pct,
         recommendedPct: roundDutyCyclePct(recommendedPct),
         recommendedPctForTarget: roundDutyCyclePct(recommendedPctForTarget),

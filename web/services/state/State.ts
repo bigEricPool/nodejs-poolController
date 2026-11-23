@@ -31,6 +31,7 @@ import { config } from "../../../config/Config";
 
 import { ServiceParameterError } from "../../../controller/Errors";
 import { fetchShadowInput, readShadow, recordShadow, ShadowFetch, SHADOW_KEEP_DAYS, SHADOW_MAX_AGE_MS } from "../../../controller/SwgAssistShadow";
+import { BuiltInNumbers, chooseEstimate, withModelRuns } from "../../../controller/SwgAssistEstimator";
 import { buildCombinedHistory, buildProjectionAccuracy, buildTune, buildWhatIfSweep, computeRecommendation, computeSwgCapacity, formatLocalDateTime, latestCheckMs, minutesToHHMM, missedScheduledCheck, nextScheduledCheck, nextWindowStartAfter, releaseCalculationCaches } from "../../../controller/AutoSwgService";
 import type { AutoSwgParams, PageReadings } from "../../../controller/AutoSwgService";
 import { appendTuneHistory, markLastTuneApplied, markLastTuneHeld, readTuneHistory } from "../../../controller/AutoSwgTuneHistory";
@@ -549,8 +550,19 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
     // The shadow model's control input, read before the calculation (it only reads what the model kept, so it returns at once). Never fails the check.
     let shadow: ShadowFetch | undefined;
     if (cfg.shadowModel) { try { shadow = fetchShadowInput(cfg.shadowModel, Date.now()); } catch (err) { shadow = { model: cfg.shadowModel, fallback: `its control input failed: ${err && err.message}` }; } }
+    // The active model (SwgAssistEstimator.ts): asked once the calculation knows the newest FC test. The bench reads the tests from the PoolMath archive,
+    // so when the archive does not have that test yet it is brought up to date first (a top-up, shared with any already running).
+    const estimator = cfg.activeModel ? async (b: BuiltInNumbers) => {
+        try {
+            const newest = archivedFcReadings().reduce((m, x) => Math.max(m, x.ts.getTime()), -Infinity);
+            if (newest < b.lastFcMs - 60000 && sys.poolMath.shareCode) await requestPoolMathRefresh();
+        }
+        catch (err) { logger.warn(`SWG Assist: could not bring the PoolMath archive up to date for the active model: ${err && err.message}`); }
+        return chooseEstimate([cfg.activeModel, cfg.backupModel], Date.now(), b);
+    } : undefined;
     let result = await computeRecommendation({
         shadow: shadow,
+        estimator: estimator,
         shareCode: cfg.shareCode,
         poolName: cfg.poolName || undefined,
         gallons: cfg.gallons,
@@ -673,6 +685,7 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
         periodDayEquivalents: result.periodDayEquivalents,
         troughAddPpm: result.troughAddPpm,
         shadow: result.shadow,
+        control: result.control,
     };
     recordShadow(result.shadow);
     // Check Now still calculates and shows while super chlorinate is on; nothing is applied until it ends.
@@ -828,6 +841,7 @@ async function applyAutoSwgRecommendation(isAutoApply: boolean, pctOverride?: nu
             source: 'auto',
             trigger: trigger || (isAutoApply ? undefined : 'reviewed'),
             algorithm: AUTO_SWG_ALGORITHM_VERSION,
+            drivenBy: details.control && details.control.model ? details.control.model : undefined,
             targetOutcome: details.targetRefreshed ? 'kept' : (details.targetDateExtended ? 'new-extended' : 'new'),
             targetStrayPpm: details.targetStrayPpm,
             targetThresholdPpm: details.targetThresholdPpm,
@@ -1431,7 +1445,8 @@ export class StateRoute {
                 const history = readAutoSwgHistory();
                 const steps = buildSteps(history, { enabled: cfg.enabled, controlMode: cfg.controlMode, fcLow: cfg.fcLow, fcHigh: cfg.fcHigh, targetFc: cfg.targetFc, awayEnabled: cfg.awayEnabled, awayTargetFc: cfg.awayTargetFc },
                     from, Date.now(), rangeSince(history, cfg.controlModeSince));
-                return res.status(200).send({ units: 'ppm', days: days, tests: tests, projection: projectionLog.read(days), steps: steps });
+                // with an active model, the applies it drove are drawn as its runs (SwgAssistEstimator.ts)
+                return res.status(200).send({ units: 'ppm', days: days, tests: tests, projection: withModelRuns(projectionLog.read(days), history, Date.now()), steps: steps });
             }
             catch (err) { next(err); }
         });

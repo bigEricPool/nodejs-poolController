@@ -52,7 +52,12 @@ export interface FcProjectionModel {
     // 1.1: what SWG Assist's shadow model reads (controller/SwgAssistShadow.ts, design section 15). Worked out ahead and only read here, so it returns
     // at once; undefined when the model has none.
     controlInput?(asOf: number, variant?: string): ControlInput | undefined;
+    // 1.2: what SWG Assist's active model gives it (controller/SwgAssistEstimator.ts): the model works its numbers out now, as of asOf, from what is
+    // known now, instead of handing over a run made at an earlier check. SWG Assist waits for it (within a time limit) and falls back without it.
+    estimate?(asOf: number, variant?: string): Promise<Estimate>;
 }
+// An estimate (1.2): the control input of a run made for asOf, the variant's version, and the run's line from asOf on; or why the model has none.
+export interface Estimate extends Partial<ControlInput> { version?: number; points?: { t: number; fc: number }[]; unavailable?: string; }
 export interface ControlInput {
     run: number;                             // when the model worked it out (ms)
     fromReading: { t: number; fc: number };  // the FC reading it started from

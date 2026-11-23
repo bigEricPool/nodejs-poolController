@@ -38,6 +38,7 @@ export interface ShadowResult {
     builtInFcNow?: number; builtInBurnPerDay?: number;
     run?: string; fromReadingAt?: string; basis?: string;
     fallback?: string;                   // why the model's numbers were not used
+    drivenBy?: string;                   // the active model whose numbers set the applied % (absent: the built-in calculation)
 }
 
 export const SHADOW_MAX_AGE_MS = 2 * 3600000;

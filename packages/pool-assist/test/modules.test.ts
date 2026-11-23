@@ -96,7 +96,8 @@ describe('the FC model contract', () => {
         fs.writeFileSync(path.join(h.dataDir, 'autoSwgBenchFc.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
         (autoSwgBench as any).rowCache.clear();   // the bench keeps its files in memory (it is their only writer)
         const decl =MODULES.find(x => x.id === 'model.fc.bench')!;
-        expect(decl.version).toBe('1.1');
+        expect(decl.version).toBe('1.2');
+        expect(typeof decl.impl.estimate).toBe('function');   // 1.2: SWG Assist's active model
         const m: any = decl.impl;
         expect(m.controlInput(T + H / 2, 'other')).toEqual({ run: T, fromReading: { t: T - 5 * H, fc: 8 }, fcNow: 7.45, burnPerDay: 1.8, horizonHours: 2, basis: 'other v1' });
         const later = m.controlInput(T + 2 * H, 'other');

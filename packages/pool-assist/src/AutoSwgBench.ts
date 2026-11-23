@@ -70,7 +70,7 @@ import {
 } from './AutoSwgBenchSim';
 import { CompareSeries, oneChange, SAME_TESTS_MIN_SHARE, sameTests, VERDICT_MIN_N, VERDICT_P } from './AutoSwgBenchCompare';
 import type { CycleContext, SwgEntry } from '../../../controller/ChlorinatorUsage';
-import type { ControlInput, FcProjection } from '../../../controller/plugins/HostApi';
+import type { ControlInput, Estimate, FcProjection } from '../../../controller/plugins/HostApi';
 import type { ChlorinatorOutputHour } from '../../../controller/ChlorinatorLog';
 
 // njsPC's data, through the capability registry (sources.ts): the names the bench has always used. A source that is not available reads as empty.
@@ -158,6 +158,8 @@ export function fcAtPoints(pts: [number, number][], t: number): number | undefin
     return pts[pts.length - 1][1];
 }
 const FC_RUNS_FILE = 'autoSwgBenchFc.jsonl', FC_AHEAD_DAYS = 3, FC_KEEP_DAYS = 120, FC_MAX_READING_AGE_DAYS = 10;
+// An automatic check right after SWG Assist's active model ran one (estimateAt) is that check, not a second one.
+const ESTIMATE_COVERS_MS = 10 * 60000;
 
 function sameDefinition(a: BenchVariant, b: BenchVariant): boolean {
     // both read the same way and their keys in one order, so a default (written in its own order) and its edited copy compare alike
@@ -627,7 +629,30 @@ class AutoSwgBench {
     // At an automatic check: every enabled variant version freezes its fit. Queued (see enqueue); never throws.
     public onCheck(now: number = Date.now()): Promise<void> {
         if (!this.getSettings().enabled || !this.gateOpen()) return Promise.resolve();
+        // a check SWG Assist's active model just ran (estimateAt) is this check: the fits were frozen and the runs logged moments ago
+        if (typeof this.estimatedAt === 'number' && Math.abs(now - this.estimatedAt) < ESTIMATE_COVERS_MS) return this.enqueueBoard();
         return this.enqueue('check', () => this.runCheck(now)).then(() => this.enqueueBoard());
+    }
+    // SWG Assist's active model (FC model contract 1.2): a check run now, before SWG Assist works out its %, so the variant's run starts from what is
+    // known now (the newest test, the cell's output up to now); then that run's control input and its line from asOf on. A variant of kind 'live'
+    // (SWG Assist's own projection) cannot drive SWG Assist: it is made from SWG Assist's own runs.
+    private estimatedAt: number | undefined;
+    public async estimateAt(asOf: number, variant?: string): Promise<Estimate> {
+        const s = this.getSettings();
+        if (!s.enabled) return { unavailable: 'the Model Bench is off' };
+        if (!this.gateOpen()) return { unavailable: 'the Model Bench is waiting for enough history' };
+        const v = s.variants.find(x => x.id === variant && !x.retired);
+        if (!v) return { unavailable: `the bench has no model ${variant} (or it is retired)` };
+        if (v.kind === 'live') return { unavailable: `${variant} is SWG Assist's own projection, so it cannot stand in for it` };
+        await this.enqueue('check', () => this.runCheck(asOf));
+        this.estimatedAt = asOf;
+        if (this.lastError) return { unavailable: `the bench's check failed: ${this.lastError}` };
+        const ci = this.controlInputOf(asOf, v.id);
+        if (!ci) return { unavailable: `${v.id} made no run (it needs a fit and a test within ${FC_MAX_READING_AGE_DAYS} days)` };
+        const r = this.fcRuns(v.id, asOf - DAY_MS, asOf).filter(x => x.run <= asOf).pop();
+        if (r && r.v !== v.version) return { unavailable: `${v.id} has no run at its version ${v.version} yet` };
+        const points = r ? (r.points as [number, number][]).filter(p => p[0] >= asOf).map(p => ({ t: p[0], fc: p[1] })) : [];
+        return Object.assign({}, ci, { version: v.version, points: points });
     }
     private async runCheck(now: number): Promise<void> {
         const s = this.getSettings();
@@ -728,7 +753,9 @@ class AutoSwgBench {
         const run = points.reduce((m, p) => Math.max(m, p.run), -Infinity);
         const rec = readAutoSwgHistory().find((r: any) => r && r.source === 'auto' && typeof r.appliedAt === 'string' && new Date(r.appliedAt).getTime() === run);
         const o = rec && rec.outputs;
-        const burn = o && typeof o.avgConsumptionPpmPerDay === 'number' ? o.avgConsumptionPpmPerDay : undefined;
+        // the built-in calculation's own burn: when an active model set the %, the record's burn is that model's and its own is kept in control.builtIn
+        const own = o && o.control && o.control.builtIn && typeof o.control.builtIn.burnPerDay === 'number' ? o.control.builtIn.burnPerDay : undefined;
+        const burn = typeof own === 'number' ? own : o && typeof o.avgConsumptionPpmPerDay === 'number' ? o.avgConsumptionPpmPerDay : undefined;
         if (typeof burn !== 'number') return undefined;
         const weight = typeof o.projectionWeight === 'number' ? o.projectionWeight : simSettingsFrom(host().config.autoSwg()).projectionWeight;
         const mine = points.filter(p => p.run === run).sort((a, b) => a.t - b.t);

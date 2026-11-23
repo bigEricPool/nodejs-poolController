@@ -2502,6 +2502,8 @@ export class Alerts extends EqItem {
 const AUTO_SWG_MODES = ['standard', 'advanced', 'automatic', 'developer'];
 let autoSwgReadinessProvider: ((cfg: AutoSwg) => { ready: boolean }) | undefined;
 export function setAutoSwgReadinessProvider(fn: (cfg: AutoSwg) => { ready: boolean }) { autoSwgReadinessProvider = fn; }
+// An active or backup model's name: 'model.fc.bench:variant', optionally pinned with '@version' (SwgAssistEstimator.ts parses it).
+const AUTO_SWG_MODEL_RE = /^model\.fc\.[a-zA-Z0-9.]+:[a-zA-Z0-9._-]+(@\d+)?$/;
 export class AutoSwg extends EqItem {
     // AutoSwg is the internal name of SWG Assist. The class and file names, the `autoSwg` config key, the data/autoSwg*.json(l) files,
     // the /config/autoSwg and /state/autoSwg routes, the 'autoSwg' socket event and the browser storage keys keep the old name on purpose, so stored
@@ -2777,6 +2779,13 @@ export class AutoSwg extends EqItem {
     // the % that model would have set and never sets the SWG.
     public get shadowModel(): string { return typeof this.data.shadowModel === 'string' ? this.data.shadowModel : ''; }
     public set shadowModel(val: string) { const v = typeof val === 'string' ? val.trim() : ''; this.setDataVal('shadowModel', /^model\.fc\.[a-zA-Z0-9.]+(:[a-zA-Z0-9._-]+)?$/.test(v) ? v : ''); }
+    // The active model (SwgAssistEstimator.ts): '' (off, the default: the built-in calculation), or 'model.fc.bench:variant', optionally '@version' to
+    // pin it. Its FC now and burn drive every decision. The backup model is asked when the active one cannot be used: by default model a, the bench's
+    // copy of the built-in calculation ('model.fc.bench:live'); '' for none (straight to the built-in calculation).
+    public get activeModel(): string { return typeof this.data.activeModel === 'string' ? this.data.activeModel : ''; }
+    public set activeModel(val: string) { const v = typeof val === 'string' ? val.trim() : ''; this.setDataVal('activeModel', AUTO_SWG_MODEL_RE.test(v) ? v : ''); }
+    public get backupModel(): string { return typeof this.data.backupModel === 'string' ? this.data.backupModel : 'model.fc.bench:live'; }
+    public set backupModel(val: string) { const v = typeof val === 'string' ? val.trim() : ''; this.setDataVal('backupModel', AUTO_SWG_MODEL_RE.test(v) ? v : ''); }
     public get bandBiasPerDay(): number { return this.data.bandBiasPerDay; }
     public set bandBiasPerDay(val: number) { const n = typeof val === 'number' ? val : parseFloat(val as any); this.setDataVal('bandBiasPerDay', isFinite(n) ? Math.min(0.3, Math.max(0, n)) : 0.05); }
     // Range control is in use: the mode is 'band' and Away protection is not on (it steers to its own vacation target).

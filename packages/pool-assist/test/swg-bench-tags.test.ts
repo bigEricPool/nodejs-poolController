@@ -208,6 +208,46 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         expect([ci.fromReading.t, ci.fromReading.fc, ci.burnPerDay]).toEqual([last.t, last.fc, 1.8]);
         (autoSwgBench as any).settings = undefined;
     });
+    it("the active model's estimate: a check run now, that run's numbers and its line ahead; SWG Assist's own projection cannot be one", async () => {
+        const inp = setUp();
+        const bench: any = autoSwgBench;
+        const s = bench.getSettings();
+        s.enabled = true;
+        const realRun = bench.runCheck, realGate = bench.gateOpen;
+        let ran: number[] = [];
+        bench.gateOpen = () => true;
+        bench.runCheck = async (t: number) => {
+            ran.push(t);
+            const fits = s.variants.filter((v: any) => v.kind === 'plain' || v.kind === 'copy').map((v: any) => bench.fitAt(v, inp, t, false)).filter((x: any) => x);
+            bench.fcProjections(inp, fits, t);
+        };
+        try {
+            const e = await autoSwgBench.estimateAt(now, 'plain14');
+            expect(ran).toEqual([now]);
+            expect(e.unavailable).toBeUndefined();
+            expect([e.run, e.fromReading!.t, e.version, typeof e.fcNow, typeof e.burnPerDay]).toEqual([now, last.t, 1, 'number', 'number']);
+            expect(e.points!.length).toBeGreaterThan(24);
+            expect(e.points!.every(p => p.t >= now)).toBe(true);
+            // the automatic check right after it is that check
+            await autoSwgBench.onCheck(now + 60000);
+            expect(ran).toEqual([now]);
+            expect((await autoSwgBench.estimateAt(now, EXACT_VARIANT)).unavailable).toMatch(/SWG Assist's own projection/);
+            expect((await autoSwgBench.estimateAt(now, 'nope')).unavailable).toMatch(/no model nope/);
+            s.enabled = false;
+            expect((await autoSwgBench.estimateAt(now, 'plain14')).unavailable).toMatch(/off/);
+        }
+        finally { bench.runCheck = realRun; bench.gateOpen = realGate; bench.estimatedAt = undefined; bench.settings = undefined; }
+    });
+    it("when an active model set the %, the exact model still takes the built-in calculation's own burn", () => {
+        const saved = record.outputs;
+        record.outputs = Object.assign({}, saved, { avgConsumptionPpmPerDay: 3.1, control: { model: 'model.fc.bench:plain14', builtIn: { fcNow: 8.4, burnPerDay: 1.8, maintenancePct: 30 } } }) as any;
+        try {
+            const inp = setUp();
+            (autoSwgBench as any).fcProjections(inp, [], now);
+            expect(autoSwgBench.fcRuns(EXACT_VARIANT, now - DAY_MS, now + DAY_MS)[0].b24).toBe(1.8);
+        }
+        finally { record.outputs = saved; (autoSwgBench as any).settings = undefined; }
+    });
     it('without a record of the run in force the exact model logs nothing', () => {
         const inp = setUp();
         const base = makeTestHost();
