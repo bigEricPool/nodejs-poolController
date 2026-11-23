@@ -9,7 +9,7 @@ import * as path from 'path';
 import { autoSwgBench, normalizeVariant } from '../src/AutoSwgBench';
 import { makeTestHost, testHost } from './helpers/setup';
 import { fcLineName } from '../src/AutoSwgBenchHistorySource';
-import { assignTags, BenchVariant, DAY_MS, DEFAULT_VARIANTS, shortNameOf, VARIANT_TAGS } from '../src/AutoSwgBenchModel';
+import { assignTags, BenchVariant, DAY_MS, DEFAULT_VARIANTS, EXACT_VARIANT, shortNameOf, VARIANT_TAGS } from '../src/AutoSwgBenchModel';
 import { dayModels, livePath } from '../src/AutoSwgBenchSim';
 
 const m = (id: string, tag?: string): BenchVariant => Object.assign({ id, version: 1, kind: 'plain', windowDays: 14 } as BenchVariant, tag ? { tag } : {});
@@ -58,6 +58,10 @@ describe('the bench settings keep the tags', () => {
         fresh();
         const s = autoSwgBench.getSettings();
         expect(s.variants.slice(0, 2).map(v => [v.id, v.tag])).toEqual([['plain7', 'a'], ['live', 'b']]);
+        // the old model a (SWG Assist's own projection) is now the copy, at version 2, and the exact model joins with the next free letter
+        expect([s.variants[1].kind, s.variants[1].version]).toEqual(['copy', 2]);
+        const exact = s.variants.find(v => v.id === EXACT_VARIANT)!;
+        expect([exact.kind, exact.version, typeof exact.tag]).toEqual(['live', 1, 'string']);
         const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
         expect(saved.variants[0].tag).toBe('a');
         // read back as saved
@@ -92,7 +96,8 @@ describe('short names', () => {
     it('are made from what each default model does, all different', () => {
         const names = DEFAULT_VARIANTS.map(v => [v.id, shortNameOf(v)]);
         expect(Object.fromEntries(names)).toMatchObject({
-            'live': 'day-weighted avg 14d', 'plain14': 'flat avg 14d', 'plain7': 'flat avg 7d', 'live-dil': 'day-weighted avg +water 14d', 'plain14-dil': 'flat avg +water 14d',
+            'live': 'day-weighted avg 14d', 'plain14': 'flat avg 14d', 'plain7': 'flat avg 7d', 'live-dil': 'SWG Assist +water', 'plain14-dil': 'flat avg +water 14d',
+            [EXACT_VARIANT]: 'SWG Assist',
             'sun-cya-30': 'sun x FC/CYA 30d', 'sun-cya-30-heldCYA': 'sun x FC/CYA held CYA 30d', 'sun-cya-30-station': 'station sun x FC/CYA 30d',
             'sun-cya-30-temp': 'sun x FC/CYA x temp 30d', 'sun-cya-30-rainwash': 'sun x FC/CYA +rain 30d', 'sun-cya-30-dil': 'sun x FC/CYA +water 30d',
             'sun-45': 'sun 45d', 'solar-45': 'solar 45d', 'solar-cya-45': 'solar x FC/CYA 45d', 'sun-ph-45': 'sun +pH 45d'
@@ -121,7 +126,7 @@ describe('short names', () => {
         testHost();
         (autoSwgBench as any).settings = undefined;
         const ids = autoSwgBench.fcVariants().map(v => v.id);
-        expect(ids).toEqual(expect.arrayContaining(['live', 'plain14', 'plain7', 'live-dil', 'sun-cya-30']));
+        expect(ids).toEqual(expect.arrayContaining(['live', 'plain14', 'plain7', 'live-dil', 'sun-cya-30', EXACT_VARIANT]));
         (autoSwgBench as any).settings = undefined;
     });
     it("model a's path: the reading moved on by the weight x (the cell's chlorine less the burn per day equivalent), liquid chlorine at full weight", () => {
@@ -139,25 +144,39 @@ describe('short names', () => {
     });
 });
 
-describe('the logged FC projections of SWG Assist and the plain averages', () => {
-    it('a check logs a run for a, b, c, l and m from the last reading through 3 days ahead', () => {
+describe('the logged FC projections of SWG Assist, its copy and the plain averages', () => {
+    const H = 3600000, T0 = new Date(2026, 9, 20).getTime();
+    const readings = Array.from({ length: 12 }, (_, k) => ({ t: T0 + k * 2 * DAY_MS + 9 * H, fc: k % 2 ? 7 : 8.5 }));
+    const last = readings[readings.length - 1];
+    const now = last.t + 13 * H;
+    // SWG Assist's run in force: applied 2 hours after the last test, hourly points from then to now, and its record's numbers
+    const run = last.t + 2 * H;
+    const points: any[] = [{ t: last.t, fc: last.fc, kind: 'lead', run: run }, { t: run, fc: 8.4, kind: 'after', run: run }];
+    for (let t = Math.ceil(run / H) * H + H; t <= now; t += H) points.push({ t: t, fc: 8.4 - (t - run) / DAY_MS, kind: 'hourly', run: run });
+    const record = { source: 'auto', appliedAt: new Date(run).toISOString(), outputs: { avgConsumptionPpmPerDay: 1.8, projectionWeight: 0.6, projectedCurrentFc: 8.4, mostRecentFc: { ts: new Date(last.t).toISOString(), value: last.fc } } };
+    const setUp = () => {
         const base = makeTestHost();
-        testHost({ config: Object.assign({}, base.config, { location: () => ({ latitude: 28.5, longitude: -81.5 }), autoSwg: () => ({ gallons: 0, swgLbsPerDay: 0, shareCode: false, windowDays: 14, projectionWeight: 0.65 }) }) });
+        testHost({
+            config: Object.assign({}, base.config, { location: () => ({ latitude: 28.5, longitude: -81.5 }), autoSwg: () => ({ gallons: 0, swgLbsPerDay: 0, shareCode: false, windowDays: 14, projectionWeight: 0.65 }) }),
+            data: Object.assign({}, base.data, { projectionPoints: () => points, swgHistory: () => [record] })
+        });
         (autoSwgBench as any).settings = undefined;
-        const H = 3600000, T0 = new Date(2026, 9, 20).getTime();
-        const readings = Array.from({ length: 12 }, (_, k) => ({ t: T0 + k * 2 * DAY_MS + 9 * H, fc: k % 2 ? 7 : 8.5 }));
-        const now = readings[readings.length - 1].t + 13 * H;
+        (autoSwgBench as any).rowCache.clear();
         const rows: any[] = [];
         for (let t = T0 + H; t <= now; t += H) { const h = new Date(t).getHours(); rows.push({ t: t, gen: h > 8 && h <= 18 ? 0.12 : 0, genFrom: 'log', frac: 1, clear: 0 }); }
         const genBetween = (a: number, b: number) => rows.filter(r => r.t > a && r.t <= b).reduce((s, r) => s + r.gen, 0);
         const intervals = readings.slice(1).map((r, k) => ({ t1: readings[k].t, f1: readings[k].fc, t2: r.t, f2: r.fc, gen: genBetween(readings[k].t, r.t) }));
         const inp: any = { readings: readings, rows: rows, intervals: intervals, cyaSrc: [], gallons: 0,
             sources: { chlorine: [], swgEntries: [{ ts: T0, ppmPerDay: 1.2, hrs: 10, pct: 50 }] } };
+        return inp;
+    };
+    it('a check logs a run for every model with what it needs, from the reading through 3 days ahead', () => {
+        const inp = setUp();
         const vs = autoSwgBench.getSettings().variants;
-        const fits = vs.filter(v => v.kind === 'plain').map(v => (autoSwgBench as any).fitAt(v, inp, now, false)).filter((x: any) => x);
+        const fits = vs.filter(v => v.kind === 'plain' || v.kind === 'copy').map(v => (autoSwgBench as any).fitAt(v, inp, now, false)).filter((x: any) => x);
+        expect(fits.find((f: any) => f.id === 'live').fit.w).toBe(0.65);
         (autoSwgBench as any).fcProjections(inp, fits, now);
-        const last = readings[readings.length - 1];
-        for (const id of ['live', 'plain14', 'plain7', 'live-dil', 'plain14-dil']) {
+        for (const id of ['live', 'plain14', 'plain7', 'live-dil', 'plain14-dil', EXACT_VARIANT]) {
             const runs = autoSwgBench.fcRuns(id, now - DAY_MS, now + DAY_MS);
             expect(runs.length, id).toBe(1);
             const pts = runs[0].points;
@@ -167,6 +186,56 @@ describe('the logged FC projections of SWG Assist and the plain averages', () =>
         }
         // the models have no fit here, so they log nothing
         expect(autoSwgBench.fcRuns('sun-cya-30', now - DAY_MS, now + DAY_MS).length).toBe(0);
+        (autoSwgBench as any).settings = undefined;
+    });
+    it("the exact model's line is SWG Assist's own points up to now, then its own rule with its burn and weight; its b24 is that burn", () => {
+        const inp = setUp();
+        (autoSwgBench as any).fcProjections(inp, [], now);
+        const r = autoSwgBench.fcRuns(EXACT_VARIANT, now - DAY_MS, now + DAY_MS)[0];
+        expect(r.b24).toBe(1.8);
+        expect(r.from).toBe(last.t);
+        // every logged point is on the line as SWG Assist logged it
+        for (const p of points.filter(p => p.kind !== 'lead')) expect(r.points.find((x: any) => x[0] === p.t), String(p.t)).toEqual([p.t, Math.round(p.fc * 100) / 100]);
+        // ahead: the newest point moved on by 0.6 x (made - 1.8 a daylight-weighted day); the rows ahead carry no chlorine here, so it only falls
+        const tl = points[points.length - 1];
+        const dm = dayModels(28.5, -81.5);
+        const step = r.points.find((x: any) => x[0] === tl.t + H);
+        const made = inp.rows.find((x: any) => x.t === tl.t + H);
+        const expected = Math.max(0, tl.fc + 0.6 * ((made ? made.gen : 0) - 1.8 * dm(tl.t).dayEq(tl.t, tl.t + H)));
+        expect(step[1]).toBeCloseTo(expected, 2);
+        // the control input SWG Assist's shadow reads: its run, the test it started from, and the calculation's burn
+        const ci = autoSwgBench.controlInputOf(now + 60000, EXACT_VARIANT)!;
+        expect([ci.fromReading.t, ci.fromReading.fc, ci.burnPerDay]).toEqual([last.t, last.fc, 1.8]);
+        (autoSwgBench as any).settings = undefined;
+    });
+    it('without a record of the run in force the exact model logs nothing', () => {
+        const inp = setUp();
+        const base = makeTestHost();
+        testHost({ config: Object.assign({}, base.config, { location: () => ({ latitude: 28.5, longitude: -81.5 }) }), data: Object.assign({}, base.data, { projectionPoints: () => points, swgHistory: () => [] }) });
+        (autoSwgBench as any).settings = undefined;
+        (autoSwgBench as any).rowCache.clear();
+        (autoSwgBench as any).fcProjections(inp, [], now);
+        expect(autoSwgBench.fcRuns(EXACT_VARIANT, now - DAY_MS, now + DAY_MS).length).toBe(0);
+        (autoSwgBench as any).settings = undefined;
+    });
+});
+
+describe('model a becomes the copy', () => {
+    it("its old live scores (SWG Assist's own) move to the exact model; replay rows and later versions stay", () => {
+        const h = testHost();
+        fs.writeFileSync(path.join(h.dataDir, 'autoSwgBench.json'), JSON.stringify({ variants: [{ id: 'live', version: 1, kind: 'live', tag: 'a' }] }));
+        const row = (o: any) => JSON.stringify(Object.assign({ t: 1, id: 'live', v: 1, horizon: 'next', mode: 'live', t1: 0, f1: 8, test: 7, proj: 7.5, miss: -0.5, days: 1 }, o));
+        (autoSwgBench as any).rowCache.clear();
+        fs.writeFileSync(path.join(h.dataDir, 'autoSwgBenchScores.jsonl'), [row({}), row({ t: 2 }), row({ t: 3, replay: true, mode: 'nowcast' }), row({ t: 4, v: 2, mode: 'nowcast' })].join('\n') + '\n');
+        (autoSwgBench as any).settings = undefined;
+        const s = autoSwgBench.getSettings();
+        const a = s.variants.find(v => v.id === 'live')!;
+        expect([a.kind, a.version, a.tag]).toEqual(['copy', 2, 'a']);
+        const rows = fs.readFileSync(path.join(h.dataDir, 'autoSwgBenchScores.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+        expect(rows.map(r => [r.t, r.id, r.v])).toEqual([[1, EXACT_VARIANT, 1], [2, EXACT_VARIANT, 1], [3, 'live', 1], [4, 'live', 2]]);
+        // read again: nothing more to move
+        (autoSwgBench as any).settings = undefined;
+        expect(autoSwgBench.getSettings().variants.find(v => v.id === 'live')!.version).toBe(2);
         (autoSwgBench as any).settings = undefined;
     });
 });

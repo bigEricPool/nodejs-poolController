@@ -50,7 +50,7 @@ import {
 } from './sources';
 import {
     BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, chlorinePpm,
-    assignTags, CyaSource, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, InputStarts, inputStarts,
+    assignTags, CyaSource, EXACT_VARIANT, migrateLiveVariant, moveLiveScores, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, InputStarts, inputStarts,
     Interval, intervalsFrom, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
     ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, plainPath, VARIANT_TAGS, warmSun
 } from './AutoSwgBenchModel';
@@ -170,7 +170,7 @@ function sameDefinition(a: BenchVariant, b: BenchVariant): boolean {
 
 export function normalizeVariant(raw: any): BenchVariant | undefined {
     if (!raw || typeof raw.id !== 'string' || !/^[A-Za-z0-9._-]{1,40}$/.test(raw.id)) return undefined;
-    const kind = raw.kind === 'live' || raw.kind === 'plain' || raw.kind === 'model' ? raw.kind : undefined;
+    const kind = raw.kind === 'live' || raw.kind === 'copy' || raw.kind === 'plain' || raw.kind === 'model' ? raw.kind : undefined;
     if (!kind) return undefined;
     const v: BenchVariant = { id: raw.id, version: Number(raw.version) > 0 ? Math.floor(Number(raw.version)) : 1, kind: kind };
     if (typeof raw.label === 'string') v.label = raw.label.slice(0, 80);
@@ -277,15 +277,27 @@ class AutoSwgBench {
         try { raw = JSON.parse(fs.readFileSync(dataFile(SETTINGS_FILE), 'utf8')); }
         catch (err) { if (err && err.code !== 'ENOENT') logger.warn(`SWG Assist bench: could not read ${SETTINGS_FILE}: ${err.message}`); }
         const variants: BenchVariant[] = raw && Array.isArray(raw.variants) ? raw.variants.map(normalizeVariant).filter((v: any) => !!v) : DEFAULT_VARIANTS.map(v => Object.assign({}, v));
+        // model a was SWG Assist's own projection until version 2 (see migrateLiveVariant): it becomes the copy and its scores move to the exact model
+        const oldLive = variants.find(v => v.id === 'live' && v.kind === 'live');
+        const migrated = migrateLiveVariant(variants);
         // a default variant added in a later release joins a stored list (the stored ones are kept as they are)
         for (const d of DEFAULT_VARIANTS) if (!variants.some(v => v.id === d.id)) variants.push(Object.assign({}, d));
         // each model's one-character tag; given once and saved, so it never changes (with no saved list the defaults get theirs in their order,
         // the same each time, and the first save keeps them)
         const tagged = assignTags(variants);
         this.settings = { enabled: !raw || raw.enabled !== false, geometry: normalizeGeometry(raw && raw.geometry), variants: variants, cya: normalizeCyaSettings(raw && raw.cya), scoring: normalizeScoring(raw && raw.scoring), chem: normalizeChemSettings(raw && raw.chem), water: normalizeWaterSettings(raw && raw.water) };
-        if (tagged && raw && Array.isArray(raw.variants)) {
+        if ((tagged || migrated) && raw && Array.isArray(raw.variants)) {
             try { this.writeSettings(this.settings); }
             catch (err) { logger.warn(`SWG Assist bench: could not save the model tags: ${err && err.message}`); }
+        }
+        if (migrated && oldLive) {
+            try {
+                const rows = this.readRows<BenchScoreRow>(SCORES_FILE);
+                const n = moveLiveScores(rows, oldLive.version + 1);
+                if (n) this.writeAllRows(SCORES_FILE, rows);
+                logger.info(`SWG Assist bench: model a is now the bench's copy of SWG Assist's calculation; its ${n} live score${n === 1 ? '' : 's'} moved to ${EXACT_VARIANT}, SWG Assist's own projection.`);
+            }
+            catch (err) { logger.warn(`SWG Assist bench: could not move model a's scores: ${err && err.message}`); }
         }
         return this.settings;
     }
@@ -507,6 +519,12 @@ class AutoSwgBench {
             row.fit = { a: 0, b: r, n: 0, plainRate: r };
             return row;
         }
+        if (v.kind === 'copy') {
+            const b = this.copyBurn(inp, t);
+            if (!b) return undefined;
+            row.fit = { a: 0, b: round(b.avg, 3), n: 0, w: b.weight, avgDil: round(b.avgDil, 3) };
+            return row;
+        }
         const fit = fitVariant(v, inp.intervals, inp.rows, inp.cyaSrc, t, inp.skipFit);
         if (!fit) return undefined;
         row.fit = fit;
@@ -528,6 +546,10 @@ class AutoSwgBench {
             for (const mode of modes) {
                 let loss: number | undefined, saved = false;
                 if (v.kind === 'plain') loss = fit.fit.b * (test.t - start.t) / DAY_MS + (v.dilution ? dilutionLoss(inp.rows, start.t, test.t, () => start.fc) : 0);
+                else if (v.kind === 'copy') {
+                    const p = this.copyPath(v, inp, inp.rows, fit.fit, start.t, start.fc, test.t, i => inp.rows[i].dil, () => { });
+                    loss = typeof p === 'number' ? start.fc + gen - p : undefined;
+                }
                 else if (mode === 'forecast') {
                     const f = this.forecastAt(inp, fit);
                     saved = !!(f && f.hours);
@@ -651,25 +673,77 @@ class AutoSwgBench {
         }
         catch (err) { this.lastError = err && err.message; logger.warn(`SWG Assist bench: the check failed: ${err && err.message}`); }
     }
-    // The variants whose projections are logged for the History panel: every one not retired (SWG Assist's own projection, the plain averages and
-    // the models, with and without the water balance).
+    // The variants whose projections are logged for the History panel: every one not retired (SWG Assist's own projection, the bench's copy of its
+    // calculation, the plain averages and the models, with and without the water balance).
     public fcVariants(): BenchVariant[] { return this.getSettings().variants.filter(v => !v.retired); }
     // SWG Assist's burn window (its windowDays setting), for the short name of its projection.
     public liveWindowDays(): number { return liveWindowDays(); }
-    // What SWG Assist's projection (model a) uses at a check, as the bench ports it (liveProjection, checked against the app by the 2026-11-04
-    // work): its burn average over its window and its weight, the day models, the liquid chlorine, and the dilution a day its average holds.
-    // Undefined without the pool's location or a burn average.
-    private liveBurn(inp: ReturnType<AutoSwgBench['gatherInputs']>, now: number) {
+    // The day models and the liquid chlorine of a set of inputs, for the copy of SWG Assist's calculation (made once per set). Undefined without the
+    // pool's location.
+    private copyCtxs = new WeakMap<object, { dm: (t: number) => any; adds: { t: number; ppm: number }[] }>();
+    private copyCtx(inp: ReturnType<AutoSwgBench['gatherInputs']>) {
+        const c = this.copyCtxs.get(inp);
+        if (c) return c;
         const loc: any = host().config.location();
         if (!loc || typeof loc.latitude !== 'number' || typeof loc.longitude !== 'number') return undefined;
+        const made = { dm: dayModels(loc.latitude, loc.longitude), adds: inp.sources.chlorine.map(x => ({ t: x.ts, ppm: x.ppm })) };
+        this.copyCtxs.set(inp, made);
+        return made;
+    }
+    // The dilution a day a 14-day burn average already holds (the gross average less its net of dilution), as of t.
+    private avgDilution(inp: ReturnType<AutoSwgBench['gatherInputs']>, t: number): number {
+        const gross = plainRate(inp.intervals, t, 14), net = plainRate(inp.intervals, t, 14, iv => intervalDilution(iv, inp.rows));
+        return typeof gross === 'number' && typeof net === 'number' ? gross - net : 0;
+    }
+    // What the bench's copy of SWG Assist's calculation (model a) freezes at a check (liveProjection, checked against the app by the 2026-11-04
+    // work): its burn average over SWG Assist's window, its weight, and the dilution a day the average holds. Undefined without the pool's location
+    // or a burn average.
+    private copyBurn(inp: ReturnType<AutoSwgBench['gatherInputs']>, t: number) {
+        const ctx = this.copyCtx(inp);
+        if (!ctx) return undefined;
         const ss = simSettingsFrom(host().config.autoSwg());
-        const dm = dayModels(loc.latitude, loc.longitude);
-        const adds = inp.sources.chlorine.map(c => ({ t: c.ts, ppm: c.ppm }));
         const sw = inp.sources.swgEntries.map(e => ({ t: e.ts, ppmPerDay: e.ppmPerDay, hrs: e.hrs, pct: e.pct }));
-        const r = liveProjection(dm(now), inp.readings.map(x => ({ t: x.t, fc: x.fc })), sw, adds, now, ss.windowDays, ss.projectionWeight);
+        const r = liveProjection(ctx.dm(t), inp.readings.map(x => ({ t: x.t, fc: x.fc })), sw, ctx.adds, t, ss.windowDays, ss.projectionWeight);
         if (!r) return undefined;
-        const gross = plainRate(inp.intervals, now, 14), net = plainRate(inp.intervals, now, 14, iv => intervalDilution(iv, inp.rows));
-        return { avg: r.avg, weight: ss.projectionWeight, dm: dm, adds: adds, avgDil: typeof gross === 'number' && typeof net === 'number' ? gross - net : 0 };
+        return { avg: r.avg, weight: ss.projectionWeight, avgDil: this.avgDilution(inp, t) };
+    }
+    // The copy's FC from (t1, f1) to t2 with a frozen fit (livePath); `dilAt` is used only by a copy with the water balance. Undefined without the
+    // pool's location.
+    private copyPath(v: BenchVariant, inp: ReturnType<AutoSwgBench['gatherInputs']>, rows: BenchHour[], fit: Fit, t1: number, f1: number, t2: number,
+        dilAt: (i: number) => number | undefined, trace: (t: number, fc: number) => void): number | undefined {
+        const ctx = this.copyCtx(inp);
+        if (!ctx || typeof fit.w !== 'number') return undefined;
+        return livePath(rows, ctx.dm, fit.b, fit.w, t1 < t2 ? ctx.adds : [], t1, f1, t2, v.dilution ? dilAt : undefined, fit.avgDil || 0, trace);
+    }
+    // SWG Assist's own line at `now` (the exact model): the run in force as SWG Assist logged it (the test it started from, its apply and its
+    // hourly points up to now), then ahead by SWG Assist's own rule (livePath) with that calculation's numbers, its burn average and its weight.
+    // With the water balance the past points take what the water balance adds beyond the dilution its average holds (as liveScores does), and the
+    // way ahead follows the forecast's. b24 is the calculation's burn (what range control uses); with the water balance it is the line's.
+    private exactLine(v: BenchVariant, inp: ReturnType<AutoSwgBench['gatherInputs']>, rows: BenchHour[], now: number, ahead: number,
+        dilAhead: (i: number) => number | undefined): { pts: [number, number][]; from: number; b24?: number } | undefined {
+        const ctx = this.copyCtx(inp);
+        if (!ctx) return undefined;
+        const points = projectionLog.read(FC_MAX_READING_AGE_DAYS + 2).filter(p => p.kind !== 'before' && p.run <= now && p.t <= now);
+        if (!points.length) return undefined;
+        const run = points.reduce((m, p) => Math.max(m, p.run), -Infinity);
+        const rec = readAutoSwgHistory().find((r: any) => r && r.source === 'auto' && typeof r.appliedAt === 'string' && new Date(r.appliedAt).getTime() === run);
+        const o = rec && rec.outputs;
+        const burn = o && typeof o.avgConsumptionPpmPerDay === 'number' ? o.avgConsumptionPpmPerDay : undefined;
+        if (typeof burn !== 'number') return undefined;
+        const weight = typeof o.projectionWeight === 'number' ? o.projectionWeight : simSettingsFrom(host().config.autoSwg()).projectionWeight;
+        const mine = points.filter(p => p.run === run).sort((a, b) => a.t - b.t);
+        const reading = o.mostRecentFc && typeof o.mostRecentFc.value === 'number' ? { t: new Date(o.mostRecentFc.ts).getTime(), fc: o.mostRecentFc.value } : undefined;
+        const pts: [number, number][] = [];
+        if (reading && isFinite(reading.t) && (!mine.length || reading.t < mine[0].t)) pts.push([reading.t, reading.fc]);
+        for (const p of mine) if (!pts.length || p.t > pts[pts.length - 1][0]) pts.push([p.t, p.fc]);
+        if (!pts.length) return undefined;
+        const [t1, f1] = pts[0];
+        const avgDil = v.dilution ? this.avgDilution(inp, t1) : 0;
+        if (v.dilution) for (const p of pts) p[1] = Math.max(0, p[1] - (dilutionLoss(rows, t1, p[0], () => f1) - avgDil * (p[0] - t1) / DAY_MS));
+        for (const p of pts) p[1] = Math.round(p[1] * 100) / 100;
+        const [tl, fl] = pts[pts.length - 1];
+        livePath(rows, ctx.dm, burn, weight, [], tl, fl, ahead, v.dilution ? dilAhead : undefined, avgDil, (t, fc) => { pts.push([t, Math.round(fc * 100) / 100]); });
+        return { pts: pts, from: t1, b24: v.dilution ? undefined : Math.round(burn * 100) / 100 };
     }
     // Each such variant's FC from the last reading through the check and FC_AHEAD_DAYS ahead, with the fits just frozen, appended to FC_RUNS_FILE.
     private fcTrimmedAt = 0;
@@ -683,22 +757,29 @@ class AutoSwgBench {
         let seen = last.t;
         for (const r of inp.rows) { if (r.t > now) break; if (r.t > last.t && (typeof r.sun === 'number' || !(r.clear > 20))) seen = r.t; }
         const out: any[] = [];
-        let live: ReturnType<AutoSwgBench['liveBurn']> | undefined, liveTried = false;
         for (const v of this.fcVariants()) {
-            if (v.kind === 'live' && !liveTried) { liveTried = true; live = this.liveBurn(inp, now); }
             const c = v.kind === 'live' ? recentClearness(inp.rows, now) : undefined;
-            const fr: BenchFitRow | undefined = v.kind === 'live' ? (live ? Object.assign({ t: now, id: v.id, v: v.version }, typeof c === 'number' ? { clearness: Math.round(c * 1000) / 1000 } : {}) : undefined)
+            const fr: BenchFitRow | undefined = v.kind === 'live' ? Object.assign({ t: now, id: v.id, v: v.version }, typeof c === 'number' ? { clearness: Math.round(c * 1000) / 1000 } : {})
                 : fits.find(f => f.id === v.id && f.v === v.version);
             if (!fr || (v.kind !== 'live' && !fr.fit)) continue;
-            const pts: [number, number][] = [[last.t, last.fc]];
+            let pts: [number, number][] = [[last.t, last.fc]];
             const trace = (t: number, fc: number) => { pts.push([t, Math.round(fc * 100) / 100]); };
             const fcst = this.forecastAt(inp, fr);
             const fhours = fcst && fcst.hours;
             const dilAhead = (i: number) => { const h = fhours ? fhours.get(rows[i].t) : undefined; return h ? h.dil : undefined; };
             if (v.kind === 'live') {
-                const dil = (i: number) => rows[i].dil;
-                const fcNow = livePath(rows, live!.dm, live!.avg, live!.weight, live!.adds, last.t, last.fc, now, v.dilution ? dil : undefined, live!.avgDil, trace);
-                livePath(rows, live!.dm, live!.avg, live!.weight, [], now, fcNow, ahead, v.dilution ? dilAhead : undefined, live!.avgDil, trace);
+                const x = this.exactLine(v, inp, rows, now, ahead, dilAhead);
+                if (!x) continue;
+                pts = x.pts;
+                const f0 = fcAtPoints(pts, now), f1 = fcAtPoints(pts, now + DAY_MS);
+                const b24 = typeof x.b24 === 'number' ? x.b24 : typeof f0 === 'number' && typeof f1 === 'number' ? Math.round((f0 + generationBetween(rows, now, now + DAY_MS) - f1) * 100) / 100 : undefined;
+                out.push({ t: now, kind: 'run', run: now, id: v.id, v: v.version, from: x.from, wx: fhours ? 'saved' : 'clearness', b24: b24, points: pts });
+                continue;
+            }
+            if (v.kind === 'copy') {
+                const fcNow = this.copyPath(v, inp, rows, fr.fit, last.t, last.fc, now, i => rows[i].dil, trace);
+                if (typeof fcNow !== 'number') continue;
+                this.copyPath(v, inp, rows, fr.fit, now, fcNow, ahead, dilAhead, trace);
             }
             else if (v.kind === 'plain' || fr.fit.fallback) {
                 const rate = fr.fit.b;
@@ -1005,7 +1086,7 @@ class AutoSwgBench {
         // the headline figures and the paired difference
         const sc = s.scoring;
         const flagsOf = (r: BenchScoreRow) => scoreFlags(r, sc);
-        const live = all.filter(r => r.id === 'live' && r.mode === 'live' && !r.replay && !flagsOf(r).length);
+        const live = all.filter(r => r.id === EXACT_VARIANT && r.mode === 'live' && !r.replay && !flagsOf(r).length);
         const liveByT = new Map<number, number>(live.map(r => [r.t, r.miss] as [number, number]));
         // the paired difference only against a live series of the same horizon: live is scored at the next test only, so a skip block gets none
         const block = (rows: BenchScoreRow[], againstLive: boolean = true) => {

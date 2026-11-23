@@ -53,7 +53,7 @@ describe('one setting at a time', () => {
             expect(names).toContain('sun-cya-30 -> ' + id);
         expect(names).toContain('plain14 -> plain7');
         expect(names).toContain('plain14 -> plain14-dil');
-        expect(names).toContain('live -> live-dil');
+        expect(names).toContain('swgAssist -> live-dil');
         expect(names).toContain('sun-cya-45 -> sun-cya-45-dil');
         expect(names).not.toContain('sun-cya-30 -> plain14');   // a different kind is not one setting
         expect(names.some(n => n.endsWith('-> sun-cya-30'))).toBe(false);

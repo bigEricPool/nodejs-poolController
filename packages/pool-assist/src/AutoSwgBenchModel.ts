@@ -499,7 +499,7 @@ export interface BenchVariant {
     short?: string;             // a short name of your own for lists and legends (24 characters); not set: shortNameOf makes one from the settings
     tag?: string;               // a one-character name to refer to the model by ('a', 'b', ...), given once and never changed or used again (assignTags)
     retired?: boolean;
-    kind: 'live' | 'plain' | 'model';
+    kind: 'live' | 'copy' | 'plain' | 'model';   // live: SWG Assist's own projection, exactly as it logged it; copy: the bench's copy of its calculation
     windowDays?: number;        // plain: the averaging window (days)
     fitDays?: number;           // model: the FC intervals of the last fitDays days are fitted (30)
     ridge?: number;             // model: ridge strength (0.5)
@@ -516,8 +516,11 @@ export interface BenchVariant {
                                 // AutoSwgBenchWater.ts), a known loss taken out before fitting and added to the projection; nothing about it is fitted
 }
 
+// SWG Assist's own projection, exactly as it logged it (its projected FC points and the numbers of its calculation): the exact model. Model a
+// (id 'live') was that until version 2, which is the bench's copy of the calculation; its version 1 scores moved here (migrateLiveVariant).
+export const EXACT_VARIANT = 'swgAssist';
 export const DEFAULT_VARIANTS: BenchVariant[] = [
-    { id: 'live', version: 1, kind: 'live', label: 'SWG Assist projection (live)' },
+    { id: 'live', version: 2, kind: 'copy', label: 'SWG Assist\'s calculation as the bench copies it (daylight-weighted burn average)' },
     { id: 'plain14', version: 1, kind: 'plain', windowDays: 14, label: '14-day average' },
     { id: 'plain7', version: 1, kind: 'plain', windowDays: 7, label: '7-day average' },
     // version 2 of the models: the CYA path between tests (version 1 held CYA at the last test; sun-cya-30-heldCYA keeps that one going)
@@ -531,7 +534,7 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     { id: 'sun-cya-45', version: 2, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Pool sun x FC/CYA, 45-day fit' },
     // FC diluted by rain and concentrated by evaporation (the water balance), physical, not fitted (2026-11-20: the rain wash-in's fitted b2 of about
     // 0.2 ppm an inch is FC x 1.96% an inch, the dilution)
-    { id: 'live-dil', version: 1, kind: 'live', dilution: true, label: 'SWG Assist projection plus the water balance' },
+    { id: 'live-dil', version: 1, kind: 'live', dilution: true, label: 'SWG Assist\'s own projection plus the water balance' },
     { id: 'plain14-dil', version: 1, kind: 'plain', windowDays: 14, dilution: true, label: '14-day average plus the water balance' },
     { id: 'sun-cya-30-dil', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 30, ridge: 0.5, fcPath: 'model', cya: 'path', dilution: true, label: 'Pool sun x FC/CYA plus the water balance, 30-day fit' },
     // from the multiple regression on every logged category (2026-11-22, 84 test pairs): sun on the water and pH were the only terms that predicted
@@ -543,16 +546,40 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     { id: 'solar-cya-45', version: 1, kind: 'model', sun: 'solarTemp', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Solar sensor x FC/CYA, 45-day fit' },
     { id: 'sun-ph-45', version: 1, kind: 'model', sun: 'pool', fcTerm: 'none', ph: true, fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Pool sun plus pH (the regression), 45-day fit' },
     { id: 'sun-cya-45-dil', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', dilution: true, label: 'Pool sun x FC/CYA plus the water balance, 45-day fit' },
+    // 2026-11-22: SWG Assist's own projection as a model of its own, a step toward choosing the model SWG Assist uses
+    { id: EXACT_VARIANT, version: 1, kind: 'live', label: 'SWG Assist\'s own projection (exact, as it logged it)' },
 ];
+
+// Model a (id 'live') as stored before version 2 was SWG Assist's own projection (kind live). It becomes the bench's copy of the calculation, at the
+// next version and with its tag; true when it changed (its old scores then move to EXACT_VARIANT, see moveLiveScores).
+export function migrateLiveVariant(variants: BenchVariant[]): boolean {
+    const k = variants.findIndex(v => v.id === 'live' && v.kind === 'live');
+    if (k < 0) return false;
+    const old = variants[k];
+    const d = DEFAULT_VARIANTS.find(v => v.id === 'live') as BenchVariant;
+    const v: BenchVariant = Object.assign({}, d, { version: Math.max(d.version, old.version + 1) });
+    if (old.tag) v.tag = old.tag;
+    if (old.retired) v.retired = true;
+    if (old.dilution) v.dilution = true;
+    variants[k] = v;
+    return true;
+}
+// The live scores of model a before version 2 were SWG Assist's own projection: they become version 1 of EXACT_VARIANT. Returns how many moved.
+export function moveLiveScores(rows: { id: string; v: number; mode: string; replay?: boolean }[], before: number): number {
+    let n = 0;
+    for (const r of rows) if (r && r.id === 'live' && r.v < before && r.mode === 'live' && !r.replay) { r.id = EXACT_VARIANT; r.v = 1; n++; }
+    return n;
+}
 
 // A short name for lists and legends, made from how the model calculates unless it has one of its own: 'sun x FC/CYA 30d', 'solar 45d',
 // 'flat avg 14d', 'sun x FC/CYA +water 30d'. The fit details (ridge, the fewest intervals, the shortest gap) are left out; the label and the id say more.
-// SWG Assist's own projection ('live') is a daylight-weighted burn average over SWG Assist's window, `liveDays` (its windowDays setting); a plain
-// model is a flat average (the same burn by day and by night) over its own window.
+// The bench's copy of SWG Assist's calculation ('copy') is a daylight-weighted burn average over SWG Assist's window, `liveDays` (its windowDays
+// setting); a plain model is a flat average (the same burn by day and by night) over its own window. SWG Assist's own projection ('live') is itself.
 export function shortNameOf(v: BenchVariant, liveDays: number = 14): string {
     if (v.short) return v.short;
     const water = v.dilution ? ' +water' : '';
-    if (v.kind === 'live') return `day-weighted avg${water} ${liveDays}d`;
+    if (v.kind === 'live') return 'SWG Assist' + water;
+    if (v.kind === 'copy') return `day-weighted avg${water} ${liveDays}d`;
     if (v.kind === 'plain') return `flat avg${water} ${v.windowDays || 14}d`;
     const sun: { [k: string]: string } = { pool: 'sun', station: 'station sun', poolHourHigh: 'hour-high sun', clearPool: 'clear-sky sun', solarTemp: 'solar', none: 'no sun' };
     let s = sun[v.sun || 'pool'] || String(v.sun);
@@ -634,7 +661,8 @@ export function recentClearness(rows: BenchHour[], asOf: number, days: number = 
 }
 
 // c: the temperature factor's coefficient (per F) when the variant has one; b2: the rain wash-in (ppm per inch) when it has one.
-export interface Fit { a: number; b: number; n: number; c?: number; b2?: number; b3?: number; fallback?: 'plain14'; plainRate?: number; }
+// A copy model's fit: b is SWG Assist's burn average (per daylight-weighted day), w its weight, avgDil the dilution a day that average holds.
+export interface Fit { a: number; b: number; n: number; c?: number; b2?: number; b3?: number; fallback?: 'plain14'; plainRate?: number; w?: number; avgDil?: number; }
 // The pH the pH term is taken around: an hour with no pH test before it counts as this (no effect).
 export const PH_REF = 7.8;
 // The pH term of a span: the sum over its hours (ending in (t1, t2]) of (pH - PH_REF) / 24, so b3 reads as ppm a day per pH unit. `phOf` gives an
