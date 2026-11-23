@@ -248,8 +248,7 @@ export async function updateProjectionPoints(cfg: { shareCode: string; poolName?
         projectionLog.add(runs.filter(r => !(idOf(r) >= since)).map(r => afterOf(r, r.outputs.projectedCurrentFc)));
         // The tests that started a run: the test itself is the first point of that run's line (no calculation).
         projectionLog.add(leads.map(w => stamp({ t: w.readingT, fc: round2(w.value), kind: 'lead' as ProjectionKind, run: w.run })));
-        const html = cachedPageHtml(HTML_MAX_AGE_MS);
-        if (!html || !cfg.shareCode) return false;
+        if (!cfg.shareCode) return false;
         const base = { shareCode: cfg.shareCode, poolName: cfg.poolName || undefined, inFlight: undefined as any };
         const tasks: { kind: ProjectionKind; t: number; run: number; params: any; record?: any; runRecord?: any }[] = [];
         // The `after` of every apply from the power log on: calculated at the apply's time from what was known then.
@@ -310,6 +309,9 @@ export async function updateProjectionPoints(cfg: { shareCode: string; poolName?
         }
         tasks.splice(0, tasks.length, ...tasks.filter(x => !drivenOf(x.runRecord)));
         if (tasks.length === 0) return true;
+        // the built-in calculation's points need the PoolMath page the last calculation read (the model's do not)
+        const html = cachedPageHtml(HTML_MAX_AGE_MS);
+        if (!html) return false;
         const local = toLocalSwgEntries(history);
         const archive = { fc: archivedFcReadings(), swg: archivedSwgEvents(), cya: archivedCyaReadings(), chlorine: archivedChlorineAdditions(), temp: archivedWaterTemps() };
         let made = 0;
