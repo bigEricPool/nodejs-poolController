@@ -1,19 +1,34 @@
 #!/bin/bash
-# Pings the default gateway; restarts networking after 3 failed minutes and reboots after 10.
+# Pings the default gateway; restarts networking after 15 failed minutes and every 30 minutes after that, and reboots after 180.
+# At most REBOOT_MAX reboots per outage: the count is kept in /var/lib (it survives the reboot, unlike /run) and cleared once the
+# gateway answers again. A network that is simply gone (router off, Wi-Fi network missing) is not fixed by rebooting, and every
+# reboot drops the relays (pump and SWG off), primes the pump and, with no NTP, lets the clock fall behind.
 # Logs (and optionally restarts) njsPC / REM / dashPanel when their web ports stop answering.
 APP_RESTART=0
 D=/run/pool-watchdog; mkdir -p $D
+P=/var/lib/pool-watchdog; mkdir -p $P
+REBOOT_MAX=1
 ip=127.0.0.1
 PM2DIR=$(for d in $(ls -d /home/eric/.nvm/versions/node/*/bin 2>/dev/null | sort -rV); do [ -x "$d/pm2" ] && echo "$d" && break; done)
 bump() { n=$(( $(cat $D/$1 2>/dev/null || echo 0) + 1 )); echo $n > $D/$1; echo $n; }
 gw=$(ip route | awk '/^default/ {print $3; exit}')
-if [ -n "$gw" ] && ping -c 3 -W 2 "$gw" >/dev/null 2>&1; then rm -f $D/net
+if [ -n "$gw" ] && ping -c 3 -W 2 "$gw" >/dev/null 2>&1; then
+  rm -f $D/net
+  if [ -f $P/reboots ]; then logger -t pool-watchdog "gateway '$gw' answers again; reboot count cleared (was $(cat $P/reboots))"; rm -f $P/reboots; fi
 else
   n=$(bump net); logger -t pool-watchdog "no reply from gateway '$gw' ($n minutes)"
   if [ $n -ge 15 ] && [ $(( (n - 15) % 30 )) -eq 0 ]; then
     if systemctl is-active --quiet NetworkManager; then systemctl restart NetworkManager; else systemctl restart dhcpcd; ip link set wlan0 down; ip link set wlan0 up; fi
   fi
-  [ $n -ge 180 ] && { logger -t pool-watchdog "rebooting"; systemctl reboot; }
+  if [ $n -ge 180 ]; then
+    r=$(cat $P/reboots 2>/dev/null || echo 0)
+    if [ "$r" -lt "$REBOOT_MAX" ]; then
+      echo $(( r + 1 )) > $P/reboots; sync
+      logger -t pool-watchdog "rebooting (reboot $(( r + 1 )) of $REBOOT_MAX for this outage)"; systemctl reboot
+    elif [ $n -eq 180 ]; then
+      logger -t pool-watchdog "not rebooting: $r reboot(s) already this outage did not bring the network back; network restarts continue every 30 minutes"
+    fi
+  fi
 fi
 for a in njsPC:4200 REM:8090 dashPanel:5150; do
   name=${a%%:*}; port=${a##*:}
