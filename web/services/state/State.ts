@@ -844,6 +844,8 @@ async function applyAutoSwgRecommendation(isAutoApply: boolean, pctOverride?: nu
 }
 
 const AUTO_SWG_AUTO_CHECK_MIN_DELAY_MS = 5 * 60 * 1000; // never fire sooner than 5 min after being (re)armed
+// How soon the first check runs after Away protection starts or ends (Config.ts uses the same 3 s when it is checked or unchecked).
+const AUTO_SWG_AWAY_TOGGLE_CHECK_MS = 3 * 1000;
 let autoSwgLastAutoCheckAttemptAt = 0;   // when an automatic check last started in this process (a failed attempt is not made up again until the next check time)
 let autoSwgAutoCheckTimer: NodeJS.Timeout | undefined;
 
@@ -1106,7 +1108,10 @@ export function awaySummary(startedAt: string, reading?: { value: number; ts: st
 // Away protection ends by itself when an FC reading logged in PoolMath after it was turned on shows up (see runAutoSwgRecommendation). Called after
 // every read of PoolMath: each check and the daily top-up.
 // Returns true when it ended Away protection and the target in force changed with it (so a calculation made against the vacation target is out of date).
-function endAwayOnNewReading(reading?: { value: number; ts: string }): boolean {
+// `checkSoon`: a read outside a check (the top-up) ended it, so nothing recalculates the % now; the next check is then started within seconds, as when
+// Away protection is unchecked, instead of at the next scheduled time (the % would otherwise stay at the Away % until then). A check that ended it
+// recalculates at once by itself.
+function endAwayOnNewReading(reading?: { value: number; ts: string }, checkSoon: boolean = false): boolean {
     let cfg = sys.autoSwg;
     if (!cfg.awayEnabled || !cfg.awayStartedAt || !reading) return false;
     let readingAt = new Date(reading.ts).getTime(), startedAt = new Date(cfg.awayStartedAt).getTime();
@@ -1127,7 +1132,7 @@ function endAwayOnNewReading(reading?: { value: number; ts: string }): boolean {
     logger.info(`SWG Assist: ${cfg.awayEndedNote}`);
     state.autoSwg.awayStatus = cfg.awayStatus;
     state.autoSwg.awayStartedAt = undefined;
-    armAutoSwgAutoCheck();
+    armAutoSwgAutoCheck(0, checkSoon ? AUTO_SWG_AWAY_TOGGLE_CHECK_MS : undefined);
     state.autoSwg.emitEquipmentChange();
     return targetRestored;
 }
@@ -1308,7 +1313,7 @@ export function registerAutoSwgPoolMath() {
         if (kind === 'topUp' && typeof result !== 'undefined' && sys.autoSwg.enabled && sys.autoSwg.shareCode) {
             let newest: { value: number; ts: Date } | undefined;
             for (const f of archivedFcReadings()) if (!newest || f.ts.getTime() > newest.ts.getTime()) newest = f;
-            if (newest) endAwayOnNewReading({ value: newest.value, ts: newest.ts.toISOString() });
+            if (newest) endAwayOnNewReading({ value: newest.value, ts: newest.ts.toISOString() }, true);
         }
     });
     showAutoSwgArchiveStatus();
