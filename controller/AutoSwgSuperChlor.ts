@@ -93,19 +93,28 @@ export function parseSuperChlorLog(text: string, id?: number): SuperChlorRun[] {
     return runs;
 }
 
-// The hours at 100% inside [fromMs, toMs] from the hourly output log lines: each hour at 100% (target or highest output) counts for the share of its samples
-// that were producing, but no more than the part of the hour inside the span.
+// The hours at 100% inside [fromMs, toMs] from the hourly output log lines: each hour counts for the share of its samples that were producing on a line at
+// 100% (target or highest output), but no more than the part of the hour inside the span. An hour logged as more than one line (njsPC restarted within it)
+// counts once: the producing samples of its lines at 100% over all its samples.
 export function poweredHoursFromOutput(hours: { t: string; id?: number; n: number; on: number; max: number; tgt: number }[], fromMs: number, toMs: number, id?: number): number {
-    let total = 0;
+    const byHour = new Map<string, { s: number; n: number; on: number }>();
     for (const h of hours) {
         if (!h || typeof h.t !== 'string' || !(h.n > 0)) continue;
         if (typeof id === 'number' && typeof h.id === 'number' && h.id !== id) continue;
         const s = new Date(h.t).getTime();
         if (isNaN(s)) continue;
-        const overlap = Math.max(0, Math.min(s + HOUR_MS, toMs) - Math.max(s, fromMs)) / HOUR_MS;
+        const key = `${s}|${typeof h.id === 'number' ? h.id : ''}`;
+        let e = byHour.get(key);
+        if (!e) { e = { s: s, n: 0, on: 0 }; byHour.set(key, e); }
+        e.n += h.n;
+        if (h.tgt >= 100 || h.max >= 100) e.on += Math.max(0, Math.min(h.n, h.on || 0));
+    }
+    let total = 0;
+    for (const e of Array.from(byHour.values())) {
+        if (!(e.on > 0)) continue;
+        const overlap = Math.max(0, Math.min(e.s + HOUR_MS, toMs) - Math.max(e.s, fromMs)) / HOUR_MS;
         if (overlap <= 0) continue;
-        if (!(h.tgt >= 100 || h.max >= 100)) continue;
-        total += Math.min(overlap, Math.max(0, Math.min(1, h.on / h.n)));
+        total += Math.min(overlap, Math.min(1, e.on / e.n));
     }
     return total;
 }

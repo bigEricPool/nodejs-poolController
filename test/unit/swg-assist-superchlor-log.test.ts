@@ -58,6 +58,21 @@ describe('powered hours from the output log', () => {
         expect(poweredHoursFromOutput(out, T0, T0 + 3 * H)).toBeCloseTo(2.5, 6);
         expect(poweredHoursFromOutput(out, T0 + 0.5 * H, T0 + 3 * H)).toBeCloseTo(2.0, 6);
     });
+    it('counts an hour split by a restart once', () => {
+        // njsPC restarted within T0 + H: 2 samples before (both producing) and 4 after (3 producing), all at 100%
+        const split = [
+            { t: iso(T0), n: 6, on: 6, out: 100, max: 100, tgt: 100 },
+            { t: iso(T0 + H), n: 2, on: 2, out: 100, max: 100, tgt: 100 },
+            { t: iso(T0 + H), n: 4, on: 3, out: 75, max: 100, tgt: 100 },
+        ];
+        expect(poweredHoursFromOutput(split, T0, T0 + 2 * H)).toBeCloseTo(1 + 5 / 6, 6);   // was 1 + 1 + 0.75
+        // the run started within the split hour: only the part of it at 100% counts
+        const started = [
+            { t: iso(T0), n: 3, on: 3, out: 40, max: 40, tgt: 40 },
+            { t: iso(T0), n: 3, on: 3, out: 100, max: 100, tgt: 100 },
+        ];
+        expect(poweredHoursFromOutput(started, T0, T0 + H)).toBeCloseTo(0.5, 6);
+    });
     it('is used when the off line has no hours, and a missing file means no runs', () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sc-'));
         const files = { runs: path.join(dir, 'runs.jsonl'), output: path.join(dir, 'out.jsonl') };
