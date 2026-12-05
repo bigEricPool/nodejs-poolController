@@ -93,9 +93,45 @@ export function idOf(h: ChlorinatorOutputHour, firstId: number): number {
     return typeof h.id === 'number' ? h.id : firstId;
 }
 
-// What a chlorinator did over a list of its hours.
-export function summarizeOutput(hours: ChlorinatorOutputHour[]): ChlorinatorOutputSummary | undefined {
-    if (!hours || !hours.length) return undefined;
+// One line per hour and chlorinator: the lines of an hour that njsPC restarted within (same `t` and `id`) added together, weighted by
+// their samples. `out` is the mean over all the samples (not rounded, so out * n is the exact sum); `max`, `age` the highest; `on`, `n`,
+// `stale` added; the statuses of every line; `set`, `tgt` and `salt` from the last line that has them (the newest samples). Lines keep
+// their first appearance's order.
+export function mergeHourLines(hours: ChlorinatorOutputHour[]): ChlorinatorOutputHour[] {
+    const out: ChlorinatorOutputHour[] = [];
+    const byKey = new Map<string, { m: ChlorinatorOutputHour; sum: number }>();
+    for (const h of hours || []) {
+        if (!h) continue;
+        const key = `${h.t}|${typeof h.id === 'number' ? h.id : ''}`;
+        const n = h.n > 0 ? h.n : 0;
+        const e = byKey.get(key);
+        if (!e) {
+            const m: ChlorinatorOutputHour = Object.assign({}, h);
+            if (h.st) m.st = h.st.slice();
+            byKey.set(key, { m: m, sum: (h.out || 0) * n });
+            out.push(m);
+            continue;
+        }
+        const m = e.m;
+        e.sum += (h.out || 0) * n;
+        m.n = (m.n > 0 ? m.n : 0) + n;
+        m.on = (m.on || 0) + (h.on || 0);
+        m.out = m.n > 0 ? e.sum / m.n : 0;
+        if (h.max > m.max) m.max = h.max;
+        if (typeof h.set === 'number') m.set = h.set;
+        if (typeof h.tgt === 'number') m.tgt = h.tgt;
+        if (h.salt > 0) m.salt = h.salt;
+        if (h.st && h.st.length) { if (!m.st) m.st = []; for (const s of h.st) if (m.st.indexOf(s) < 0) m.st.push(s); }
+        if (typeof h.age === 'number' && !(typeof m.age === 'number' && m.age >= h.age)) m.age = h.age;
+        if (typeof h.stale === 'number' && h.stale > 0) m.stale = (m.stale || 0) + h.stale;
+    }
+    return out;
+}
+
+// What a chlorinator did over a list of its hours. An hour logged as more than one line (njsPC restarted within it) counts once.
+export function summarizeOutput(lines: ChlorinatorOutputHour[]): ChlorinatorOutputSummary | undefined {
+    if (!lines || !lines.length) return undefined;
+    const hours = mergeHourLines(lines);
     let producing = 0, onSamples = 0, onSum = 0, max = 0, withStatus = 0, stale = 0;
     const statuses: number[] = [], hist: { [pct: string]: number } = {};
     for (const h of hours) {

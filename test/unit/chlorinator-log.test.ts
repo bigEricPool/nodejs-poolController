@@ -6,7 +6,7 @@ import * as path from 'path';
 
 vi.mock('../../logger/Logger', () => ({ logger: { error: () => {}, warn: () => {}, info: () => {}, verbose: () => {}, debug: () => {}, silly: () => {} } }));
 
-import { ChlorinatorOutputLog, ChlorinatorOutputHour, idOf, summarizeOutput } from '../../controller/ChlorinatorLog';
+import { ChlorinatorOutputLog, ChlorinatorOutputHour, idOf, mergeHourLines, summarizeOutput } from '../../controller/ChlorinatorLog';
 
 const H = 3600000;
 const T = new Date('2026-07-01T12:00:00.000Z').getTime();
@@ -195,5 +195,38 @@ describe('summarizeOutput', () => {
         expect(s.hoursStale).toBe(1);
         expect(s.setHistogram).toEqual({ '50': 2, '0': 1 });
         expect(summarizeOutput([])).toBeUndefined();
+    });
+});
+
+describe('an hour split by a restart', () => {
+    // 2026-11-28 14:00 on the Pi: njsPC restarted within the hour, so the hour was written as two lines.
+    const split: ChlorinatorOutputHour[] = [
+        { t: '2026-11-28T14:00:00.000Z', id: 50, n: 2, on: 2, out: 18, max: 18, set: 18, tgt: 18, salt: 3300 },
+        { t: '2026-11-28T14:00:00.000Z', id: 50, n: 4, on: 3, out: 13.5, max: 18, set: 18, tgt: 18, salt: 3400, st: [4], age: 40, stale: 1 },
+    ];
+    it('mergeHourLines adds the lines of one hour, weighting by samples', () => {
+        const m = mergeHourLines(split);
+        expect(m.length).toBe(1);
+        expect(m[0].n).toBe(6);
+        expect(m[0].on).toBe(5);
+        expect(m[0].out).toBe(15);             // (18 * 2 + 13.5 * 4) / 6
+        expect(m[0].max).toBe(18);
+        expect(m[0].salt).toBe(3400);
+        expect(m[0].st).toEqual([4]);
+        expect(m[0].age).toBe(40);
+        expect(m[0].stale).toBe(1);
+        expect(split[0].n).toBe(2);           // the lines given are not changed
+    });
+    it('mergeHourLines keeps different hours and chlorinators apart', () => {
+        const m = mergeHourLines([split[0], { ...split[1], id: 51 }, { ...split[0], t: '2026-11-28T15:00:00.000Z' }]);
+        expect(m.length).toBe(3);
+    });
+    it('summarizeOutput counts a split hour once', () => {
+        const s = summarizeOutput(split);
+        expect(s.hours).toBe(1);
+        expect(s.producingHours).toBe(0.8);   // 5 of 6 samples, not 2/2 + 3/4 = 1.75
+        expect(s.meanOutputWhenOn).toBe(18);  // (18 * 2 + 13.5 * 4) / 5
+        expect(s.hoursWithStatus).toBe(1);
+        expect(s.setHistogram).toEqual({ '18': 1 });
     });
 });
