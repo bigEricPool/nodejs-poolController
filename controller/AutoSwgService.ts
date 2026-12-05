@@ -253,6 +253,11 @@ export interface AutoSwgParams {
     // A recent fall in the chlorinator's own salt reading (see AutoSwgSaltHistory.recentDrop). Only noted in the result (saltNote); the
     // calculation is not adjusted for it.
     saltDrop?: { fromPpm: number; toPpm: number; pct: number; fromAt: string; toAt: string; addedPpm?: number };
+    // The fall in salt the storm response may act on: recentDrop with the earlier level taken only from the time of the last FC reading on, since
+    // dilution before that reading is already in it. When the key is present (even undefined) only this is used for the storm response; without the
+    // key, saltDrop is used only if its earlier level is from after the last FC reading. stormSaltSince is the reading time it was found for.
+    stormSaltDrop?: { fromPpm: number; toPpm: number; pct: number; fromAt: string; toAt: string; addedPpm?: number };
+    stormSaltSince?: string;
     // The storm response: when the last FC reading is STALE_FC_DAYS or more old and the salt reading has fallen (dilution by rain or a water change),
     // the projected FC is lowered by the dilution it implies, so the % that brings FC back to the target is a little higher. `apply` false only
     // reports the estimate. maxExtraPct is how many points the storm or outage may add to the % that the plan would have used without it (the glide
@@ -1064,6 +1069,26 @@ export interface AutoSwgControl {
     builtIn: { fcNow: number; burnPerDay: number; maintenancePct: number };
 }
 
+type SaltDropInput = { fromPpm: number; toPpm: number; pct: number; fromAt: string; toAt: string; addedPpm?: number };
+// How a fall in the chlorinator's salt reading is described. fromAt is the end of the 24-hour block whose median is the earlier level. With salt logged
+// as added since then, the reading is compared with what it should read (the earlier level plus the addition), not with the earlier level alone: "fell
+// from about 3300 to 3300 ppm (11%)" read as nonsense when the 11% was the shortfall against the 3699 expected after a 399 ppm addition.
+export function saltDropText(sd: SaltDropInput, timezone: string): string {
+    const from = formatLocalDateTime(new Date(sd.fromAt), timezone), to = formatLocalDateTime(new Date(sd.toAt), timezone);
+    if (sd.addedPpm) return `The chlorinator's salt reading is about ${Math.round(sd.toPpm)} ppm at ${to}. It read about ${Math.round(sd.fromPpm)} ppm up to ${from}, and with the salt you logged adding since (about ${Math.round(sd.addedPpm)} ppm) it should read about ${Math.round(sd.fromPpm + sd.addedPpm)} ppm, so it is ${(sd.pct * 100).toFixed(0)}% lower than expected`;
+    return `The chlorinator's salt reading fell from about ${Math.round(sd.fromPpm)} to ${Math.round(sd.toPpm)} ppm (${(sd.pct * 100).toFixed(0)}%) between ${from} and ${to}`;
+}
+// The salt drop the storm response may act on, for a last FC reading at lastFcMs: stormSaltDrop when the caller found one for that reading (or a later one),
+// otherwise saltDrop when its earlier level (the middle of its 24-hour block) is at or after the reading. See AutoSwgSaltHistory.recentDrop's sinceMs.
+export function stormSaltDropFor(p: { saltDrop?: SaltDropInput; stormSaltDrop?: SaltDropInput; stormSaltSince?: string }, lastFcMs: number): SaltDropInput | undefined {
+    const after = (sd: SaltDropInput | undefined) => sd && new Date(sd.fromAt).getTime() - 43200000 >= lastFcMs ? sd : undefined;
+    if ('stormSaltDrop' in p) {
+        const since = p.stormSaltSince ? new Date(p.stormSaltSince).getTime() : NaN;
+        return !isNaN(since) && since >= lastFcMs ? p.stormSaltDrop : after(p.stormSaltDrop);
+    }
+    return after(p.saltDrop);
+}
+
 export async function computeRecommendation(params: AutoSwgParams, html?: string, localSwgEntries: LocalSwgEntry[] = [], onPageParsed?: (page: PageReadings) => void, archive?: ArchivedHistory): Promise<AutoSwgResult> {
     const rationale: string[] = [];
     const swgStart = parseTimeOfDay(params.swgStartTime);
@@ -1494,8 +1519,7 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     let saltNote: string | undefined;
     if (params.saltDrop && typeof asOfMs === 'undefined') {
         const sd = params.saltDrop;
-        const counted = sd.addedPpm ? ` After counting the salt you logged adding (about ${Math.round(sd.addedPpm)} ppm) it should read about ${Math.round(sd.fromPpm + sd.addedPpm)} ppm and reads ${Math.round(sd.toPpm)}.` : '';
-        saltNote = `The chlorinator's salt reading fell from about ${Math.round(sd.fromPpm)} to ${Math.round(sd.toPpm)} ppm (${(sd.pct * 100).toFixed(0)}%) between ${formatLocalDateTime(new Date(sd.fromAt), params.timezone)} and ${formatLocalDateTime(new Date(sd.toAt), params.timezone)}, which usually means the pool was diluted (rain, or water removed and refilled).${counted} Some of the FC lost over that time may be dilution and not consumption, so the burn average may run a little high. Nothing is adjusted for it.`;
+        saltNote = `${saltDropText(sd, params.timezone)}, which usually means the pool was diluted (rain, or water removed and refilled). Some of the FC lost over that time may be dilution and not consumption, so the burn average may run a little high. Nothing is adjusted for it.`;
         rationale.push(`NOTE: ${saltNote}`);
     }
 
@@ -1505,21 +1529,31 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     // still projected above the target. It covers dilution only, not the chlorine that debris and organics consume.
     let stormApplied = false;
     let stormLossPpm = 0;               // FC taken off the projection for dilution and outages, so the % the plan would have used without it can be found
-    if (params.saltDrop && saltNote && typeof asOfMs === 'undefined') {
-        const fraction = Math.max(0, params.saltDrop.pct - STORM_SALT_NOISE_PCT);
+    // Only a fall since the last FC reading counts: dilution before it is already in that reading (on the 2026-11 trip the salt reading fell before
+    // the last test, and that fall taken off the projection again ran the SWG 10 points higher for days). The earlier level is therefore taken from
+    // the time of the reading on (stormSaltDrop, found by the caller with recentDrop's sinceMs); a drop given only as saltDrop is used only when its
+    // earlier level is from after the reading.
+    const stormDrop = stormSaltDropFor(params, lastFc.ts.getTime());
+    if (params.saltDrop && saltNote && !stormDrop && typeof asOfMs === 'undefined' && staleFcNote)
+        saltNote += ` The fall was before the last FC reading (${formatLocalDateTime(lastFc.ts, params.timezone)}), which already includes it, so the storm response does not take it off the projection.`;
+    if (stormDrop && saltNote && typeof asOfMs === 'undefined') {
+        const fraction = Math.max(0, stormDrop.pct - STORM_SALT_NOISE_PCT);
         const lossPpm = projectedCurrentFc * fraction;
+        const since = stormDrop === params.saltDrop ? '' : ` Since the last FC reading: ${saltDropText(stormDrop, params.timezone)}.`;
         if (lossPpm >= STORM_MIN_LOSS_PPM) {
-            if (!staleFcNote) saltNote += ` With the last FC reading ${STALE_FC_DAYS} days old or more, this would be taken as about ${lossPpm.toFixed(1)} ppm of FC lost to dilution; a fresh test is better.`;
-            else if (!params.storm || !params.storm.apply) saltNote += ` That is about ${lossPpm.toFixed(1)} ppm of FC (${(fraction * 100).toFixed(0)}% of ${projectedCurrentFc.toFixed(1)} ppm). The storm response is not acting on it (it is off, or its limits are used up), so the projection is unchanged.`;
+            if (!staleFcNote) saltNote += `${since} With the last FC reading ${STALE_FC_DAYS} days old or more, this would be taken as about ${lossPpm.toFixed(1)} ppm of FC lost to dilution; a fresh test is better.`;
+            else if (!params.storm || !params.storm.apply) saltNote += `${since} That is about ${lossPpm.toFixed(1)} ppm of FC (${(fraction * 100).toFixed(0)}% of ${projectedCurrentFc.toFixed(1)} ppm). The storm response is not acting on it (it is off, or its limits are used up), so the projection is unchanged.`;
             else {
                 projectedCurrentFc -= lossPpm;
                 stormLossPpm += lossPpm;
                 stormApplied = true;
-                saltNote += ` Because the last FC reading is ${elapsedDays.toFixed(1)} days old, the projected FC was lowered by about ${lossPpm.toFixed(1)} ppm (${(fraction * 100).toFixed(0)}% dilution) to ${projectedCurrentFc.toFixed(2)} ppm, so the SWG runs a little higher until FC is back at the target (at most ${params.storm.maxExtraPct} points above the maintenance %).`;
+                saltNote += `${since} Because the last FC reading is ${elapsedDays.toFixed(1)} days old, the projected FC was lowered by about ${lossPpm.toFixed(1)} ppm (${(fraction * 100).toFixed(0)}% dilution) to ${projectedCurrentFc.toFixed(2)} ppm, so the SWG runs a little higher until FC is back at the target (at most ${params.storm.maxExtraPct} points above the maintenance %).`;
             }
-            const at = rationale.findIndex(x => x.indexOf(`NOTE: The chlorinator's salt reading`) === 0);
-            if (at >= 0) rationale[at] = `NOTE: ${saltNote}`;
         }
+    }
+    if (saltNote && typeof asOfMs === 'undefined') {
+        const at = rationale.findIndex(x => x.indexOf(`NOTE: The chlorinator's salt reading`) === 0);
+        if (at >= 0) rationale[at] = `NOTE: ${saltNote}`;
     }
 
     // An outage meant no chlorine was made for as long as it lasted inside the run window, but the projection (and the maintenance floor behind it) assumes the
@@ -1888,6 +1922,8 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     delete inputsUsed.asOf;
     delete inputsUsed.dataAsOf;
     delete inputsUsed.saltDrop;
+    delete inputsUsed.stormSaltDrop;
+    delete inputsUsed.stormSaltSince;
     delete inputsUsed.superChlorRuns;
     delete inputsUsed.powerEvents;
     delete inputsUsed.shadow;   // the shadow model's input is recorded in its own log, not in the history's inputs

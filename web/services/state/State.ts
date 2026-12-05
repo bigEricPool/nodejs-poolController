@@ -535,13 +535,18 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
     // The storm response: whether it may act on a salt drop now (it must be on, the return to the maintenance % must be on so the extra ends by
     // itself, and one event may only keep the SWG raised for stormMaxDays; see stormEventStatus).
     let saltDrop = saltHistory.recentDrop(Date.now(), autoSwgSaltAdditions());
+    // The fall the storm response may act on is measured only from the last FC reading on: dilution before that reading is already in it (on the
+    // 2026-11 trip a fall before the last test, counted again, ran the SWG 10 points higher for days). The reading is the newest in the local archive;
+    // computeRecommendation checks it against the reading it fetches (see stormSaltDropFor).
+    let lastArchivedFc = archivedFcReadings().reduce((m, r) => r && r.ts && r.ts.getTime() > m ? r.ts.getTime() : m, 0);
+    let stormSaltDrop = lastArchivedFc > 0 ? saltHistory.recentDrop(Date.now(), autoSwgSaltAdditions(), lastArchivedFc) : undefined;
     let storm: { apply: boolean; maxExtraPct: number } | undefined;
     let stormNewEvent = false;
     let stormOutages: { from: string; to: string }[] | undefined;
     if ((cfg.stormResponseEnabled || cfg.awayActive) && cfg.autoStepEnabled) {
         storm = { apply: true, maxExtraPct: cfg.stormMaxExtraPct };
-        if (saltDrop) {
-            let ev = stormEventStatus(state.autoSwg.stormStartedAt, state.autoSwg.stormStartPct, saltDrop.pct, cfg.stormMaxDays);
+        if (stormSaltDrop) {
+            let ev = stormEventStatus(state.autoSwg.stormStartedAt, state.autoSwg.stormStartPct, stormSaltDrop.pct, cfg.stormMaxDays);
             storm.apply = ev.apply;
             stormNewEvent = ev.newEvent;
         }
@@ -566,6 +571,8 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
         band: autoSwgBandParams(cfg),
         inFlight: inFlight,
         saltDrop: saltDrop,
+        stormSaltDrop: stormSaltDrop,
+        stormSaltSince: lastArchivedFc > 0 ? new Date(lastArchivedFc).toISOString() : undefined,
         storm: storm,
         outages: stormOutages,
     }), undefined, toLocalSwgEntries(readAutoSwgHistory()), refreshAutoSwgArchiveFromPage);
@@ -623,12 +630,12 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
     state.autoSwg.avgWindowEnd = result.avgWindowEnd;
     state.autoSwg.projectedCurrentFc = result.projectedCurrentFc;
     state.autoSwg.saltNote = result.saltNote;
-    if (result.stormApplied && saltDrop && stormNewEvent) {
+    if (result.stormApplied && stormSaltDrop && stormNewEvent) {
         // the first time the response acts on an event, note when and how deep the drop was, so it cannot run on for longer than stormMaxDays
-        state.autoSwg.stormEventKey = saltDrop.fromAt;
+        state.autoSwg.stormEventKey = stormSaltDrop.fromAt;
         state.autoSwg.stormStartedAt = new Date().toISOString();
-        state.autoSwg.stormStartPct = saltDrop.pct;
-        logger.info(`SWG Assist: storm response acting on a ${(saltDrop.pct * 100).toFixed(0)}% fall in salt (${Math.round(saltDrop.fromPpm)} to ${Math.round(saltDrop.toPpm)} ppm) with a stale FC reading; it may keep the SWG raised for up to ${cfg.stormMaxDays} days.`);
+        state.autoSwg.stormStartPct = stormSaltDrop.pct;
+        logger.info(`SWG Assist: storm response acting on a ${(stormSaltDrop.pct * 100).toFixed(0)}% fall in salt since the last FC reading (${Math.round(stormSaltDrop.fromPpm)}${stormSaltDrop.addedPpm ? ` + ${Math.round(stormSaltDrop.addedPpm)} added` : ''} to ${Math.round(stormSaltDrop.toPpm)} ppm) with a stale FC reading; it may keep the SWG raised for up to ${cfg.stormMaxDays} days.`);
     }
     state.autoSwg.details = {
         inputs: result.inputs,
@@ -894,6 +901,8 @@ async function applyAutoSwgRecommendation(isAutoApply: boolean, pctOverride?: nu
 }
 
 const AUTO_SWG_AUTO_CHECK_MIN_DELAY_MS = 5 * 60 * 1000; // never fire sooner than 5 min after being (re)armed
+// How soon the first check runs after Away protection starts or ends (Config.ts uses the same 3 s when it is checked or unchecked).
+const AUTO_SWG_AWAY_TOGGLE_CHECK_MS = 3 * 1000;
 let autoSwgLastAutoCheckAttemptAt = 0;   // when an automatic check last started in this process (a failed attempt is not made up again until the next check time)
 let autoSwgAutoCheckTimer: NodeJS.Timeout | undefined;
 
@@ -1156,7 +1165,10 @@ export function awaySummary(startedAt: string, reading?: { value: number; ts: st
 // Away protection ends by itself when an FC reading logged in PoolMath after it was turned on shows up (see runAutoSwgRecommendation). Called after
 // every read of PoolMath: each check and the daily top-up.
 // Returns true when it ended Away protection and the target in force changed with it (so a calculation made against the vacation target is out of date).
-function endAwayOnNewReading(reading?: { value: number; ts: string }): boolean {
+// `checkSoon`: a read outside a check (the top-up) ended it, so nothing recalculates the % now; the next check is then started within seconds, as when
+// Away protection is unchecked, instead of at the next scheduled time (the % would otherwise stay at the Away % until then). A check that ended it
+// recalculates at once by itself.
+function endAwayOnNewReading(reading?: { value: number; ts: string }, checkSoon: boolean = false): boolean {
     let cfg = sys.autoSwg;
     if (!cfg.awayEnabled || !cfg.awayStartedAt || !reading) return false;
     let readingAt = new Date(reading.ts).getTime(), startedAt = new Date(cfg.awayStartedAt).getTime();
@@ -1177,7 +1189,7 @@ function endAwayOnNewReading(reading?: { value: number; ts: string }): boolean {
     logger.info(`SWG Assist: ${cfg.awayEndedNote}`);
     state.autoSwg.awayStatus = cfg.awayStatus;
     state.autoSwg.awayStartedAt = undefined;
-    armAutoSwgAutoCheck();
+    armAutoSwgAutoCheck(0, checkSoon ? AUTO_SWG_AWAY_TOGGLE_CHECK_MS : undefined);
     state.autoSwg.emitEquipmentChange();
     return targetRestored;
 }
@@ -1356,7 +1368,7 @@ export function registerAutoSwgPoolMath() {
         if (kind === 'topUp' && typeof result !== 'undefined' && sys.autoSwg.enabled && sys.autoSwg.shareCode) {
             let newest: { value: number; ts: Date } | undefined;
             for (const f of archivedFcReadings()) if (!newest || f.ts.getTime() > newest.ts.getTime()) newest = f;
-            if (newest) endAwayOnNewReading({ value: newest.value, ts: newest.ts.toISOString() });
+            if (newest) endAwayOnNewReading({ value: newest.value, ts: newest.ts.toISOString() }, true);
         }
     });
     showAutoSwgArchiveStatus();
