@@ -1,0 +1,5 @@
+[Unit]
+Description=Pool Pi network and app watchdog
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pool-watchdog.sh
