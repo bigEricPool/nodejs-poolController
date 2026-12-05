@@ -397,13 +397,18 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
     // The storm response: whether it may act on a salt drop now (it must be on, the return to the maintenance % must be on so the extra ends by
     // itself, and one event may only keep the SWG raised for stormMaxDays; see stormEventStatus).
     let saltDrop = saltHistory.recentDrop(Date.now(), autoSwgSaltAdditions());
+    // The fall the storm response may act on is measured only from the last FC reading on: dilution before that reading is already in it (on the
+    // 2026-11 trip a fall before the last test, counted again, ran the SWG 10 points higher for days). The reading is the newest in the local archive;
+    // computeRecommendation checks it against the reading it fetches (see stormSaltDropFor).
+    let lastArchivedFc = archivedFcReadings().reduce((m, r) => r && r.ts && r.ts.getTime() > m ? r.ts.getTime() : m, 0);
+    let stormSaltDrop = lastArchivedFc > 0 ? saltHistory.recentDrop(Date.now(), autoSwgSaltAdditions(), lastArchivedFc) : undefined;
     let storm: { apply: boolean; maxExtraPct: number } | undefined;
     let stormNewEvent = false;
     let stormOutages: { from: string; to: string }[] | undefined;
     if ((cfg.stormResponseEnabled || cfg.awayActive) && cfg.autoStepEnabled) {
         storm = { apply: true, maxExtraPct: cfg.stormMaxExtraPct };
-        if (saltDrop) {
-            let ev = stormEventStatus(state.autoSwg.stormStartedAt, state.autoSwg.stormStartPct, saltDrop.pct, cfg.stormMaxDays);
+        if (stormSaltDrop) {
+            let ev = stormEventStatus(state.autoSwg.stormStartedAt, state.autoSwg.stormStartPct, stormSaltDrop.pct, cfg.stormMaxDays);
             storm.apply = ev.apply;
             stormNewEvent = ev.newEvent;
         }
@@ -439,6 +444,8 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
         troughFloor: cfg.protectOvernightLow,
         burnTempAdjust: cfg.burnTempAdjust,
         saltDrop: saltDrop,
+        stormSaltDrop: stormSaltDrop,
+        stormSaltSince: lastArchivedFc > 0 ? new Date(lastArchivedFc).toISOString() : undefined,
         storm: storm,
         outages: stormOutages,
     }, undefined, toLocalSwgEntries(readAutoSwgHistory()), refreshAutoSwgArchiveFromPage);
@@ -496,12 +503,12 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
     state.autoSwg.avgWindowEnd = result.avgWindowEnd;
     state.autoSwg.projectedCurrentFc = result.projectedCurrentFc;
     state.autoSwg.saltNote = result.saltNote;
-    if (result.stormApplied && saltDrop && stormNewEvent) {
+    if (result.stormApplied && stormSaltDrop && stormNewEvent) {
         // the first time the response acts on an event, note when and how deep the drop was, so it cannot run on for longer than stormMaxDays
-        state.autoSwg.stormEventKey = saltDrop.fromAt;
+        state.autoSwg.stormEventKey = stormSaltDrop.fromAt;
         state.autoSwg.stormStartedAt = new Date().toISOString();
-        state.autoSwg.stormStartPct = saltDrop.pct;
-        logger.info(`SWG Assist: storm response acting on a ${(saltDrop.pct * 100).toFixed(0)}% fall in salt (${Math.round(saltDrop.fromPpm)} to ${Math.round(saltDrop.toPpm)} ppm) with a stale FC reading; it may keep the SWG raised for up to ${cfg.stormMaxDays} days.`);
+        state.autoSwg.stormStartPct = stormSaltDrop.pct;
+        logger.info(`SWG Assist: storm response acting on a ${(stormSaltDrop.pct * 100).toFixed(0)}% fall in salt since the last FC reading (${Math.round(stormSaltDrop.fromPpm)}${stormSaltDrop.addedPpm ? ` + ${Math.round(stormSaltDrop.addedPpm)} added` : ''} to ${Math.round(stormSaltDrop.toPpm)} ppm) with a stale FC reading; it may keep the SWG raised for up to ${cfg.stormMaxDays} days.`);
     }
     state.autoSwg.details = {
         inputs: result.inputs,
