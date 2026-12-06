@@ -5,6 +5,7 @@
 //   GET  /state/autoSwg/bench                    the scoreboard
 //   GET  /state/autoSwg/bench/scores?days=       every score row (&format=csv downloads them)
 //   POST /state/autoSwg/bench/replay?since=      works the scores out over the past
+//   POST /state/autoSwg/bench/redraw[?since=]    each model's FC projection worked out again: now, or every check's since then; GET its progress
 //   POST /state/autoSwg/bench/simulate           the closed-loop simulator; GET /state/autoSwg/bench/sim its status
 //   GET  /state/autoSwg/bench/cya|chem|water     the CYA path, the water balance, the water level
 //   GET  /state/autoSwg/bench/parameters         the model's parameters, read-only (apparent volume, depth, rain k, cell output, fits)
@@ -67,6 +68,24 @@ export async function start(api: HostApi): Promise<void> {
             if (req.query.format === 'csv') { res.setHeader('Content-Type', 'text/csv'); res.setHeader('Content-Disposition', 'attachment; filename="autoSwgBenchScores.csv"'); return res.status(200).send(autoSwgBench.scoresCsv(days)); }
             return res.status(200).send(autoSwgBench.scores(days));
         } catch (err) { next(err); }
+    });
+    // each model's FC projection worked out again (no fit, no score): now on the last check's fits, answering when it is drawn; or with ?since=
+    // (days or a date) every check's since then, each at its own check, in the queue (202; GET /redraw for its progress)
+    st.post('/redraw', async (req: any, res: any, next: any) => {
+        try {
+            const q = (req.query.since as string) || '';
+            if (q) {
+                const since = /^\d+$/.test(q) ? Date.now() - parseInt(q, 10) * 86400000 : new Date(q).getTime();
+                if (!isFinite(since)) return res.status(400).send({ error: 'since: a number of days, or a date' });
+                void autoSwgBench.redraw(since);
+                return res.status(202).send({ started: true, since: new Date(since).toISOString() });
+            }
+            await autoSwgBench.redraw();
+            return res.status(200).send({ redrawn: autoSwgBench.lastRedraw ? new Date(autoSwgBench.lastRedraw).toISOString() : undefined });
+        } catch (err) { next(err); }
+    });
+    st.get('/redraw', (req: any, res: any, next: any) => {
+        try { return res.status(200).send(autoSwgBench.redrawState); } catch (err) { next(err); }
     });
     st.post('/replay', (req: any, res: any, next: any) => {
         try {

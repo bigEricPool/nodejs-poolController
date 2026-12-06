@@ -874,12 +874,14 @@ class AutoSwgBench {
     }
     // Each such variant's FC from the last reading through the check and FC_AHEAD_DAYS ahead, with the fits just frozen, appended to FC_RUNS_FILE.
     private fcTrimmedAt = 0;
-    private fcProjections(inp: ReturnType<AutoSwgBench['gatherInputs']>, fits: BenchFitRow[], now: number, which: (v: BenchVariant) => boolean = () => true) {
+    private fcProjections(inp: ReturnType<AutoSwgBench['gatherInputs']>, fits: BenchFitRow[], now: number, which: (v: BenchVariant) => boolean = () => true, mark?: any, sink?: any[]) {
         const last = inp.readings.filter(r => r.t <= now).pop();
         if (!last || now - last.t > FC_MAX_READING_AGE_DAYS * DAY_MS) return;
         const ahead = now + FC_AHEAD_DAYS * DAY_MS;
-        // the hours ahead make what the SWG % in force at the check makes (the SWG entry then), not a repeat of the day before
-        const rows = extendRows(inp.rows, Math.floor(ahead / HOUR_MS) * HOUR_MS, swgPlanAt(inp.sources.swgEntries, now));
+        // the hours ahead make what the SWG % in force at the check makes (the SWG entry then), not a repeat of the day before; only the rows up to
+        // the check (a redraw of an earlier check gathers rows to today)
+        const upTo = inp.rows.length && inp.rows[inp.rows.length - 1].t > now ? inp.rows.filter(r => r.t <= now) : inp.rows;
+        const rows = extendRows(upTo, Math.floor(ahead / HOUR_MS) * HOUR_MS, swgPlanAt(inp.sources.swgEntries.filter((e: any) => e.ts <= now), now));
         // the weather that happened reaches only to the last hour the station has reported (a daylight hour with no sun yet would stop a model);
         // from there on the forecast takes over
         let seen = last.t;
@@ -933,8 +935,54 @@ class AutoSwgBench {
             // t as well as run: the file's trim keeps rows by t
             out.push({ t: now, kind: 'run', run: now, id: v.id, v: v.version, from: last.t, wx: fhours ? 'saved' : 'clearness', b24: b24, points: pts });
         }
+        if (mark) out.forEach(r => Object.assign(r, mark));
+        if (sink) { sink.push(...out); return; }
         this.appendRows(FC_RUNS_FILE, out);
         if (now - this.fcTrimmedAt > 7 * DAY_MS) { this.fcTrimmedAt = now; this.rewriteRows(FC_RUNS_FILE, r => r.run >= now - FC_KEEP_DAYS * DAY_MS); }
+    }
+    // A redraw: each model's FC projection worked out again, on the fits frozen at a check and the inputs as they are now (the SWG % in force,
+    // the saved forecast, the tests); no fit, no score, no advice. Without `since`: one run now, on the last check's fits. With `since`: the runs of
+    // every check since then are replaced, each worked out again at its own check with that check's fits, the SWG % then and the rows up to it
+    // (the data as logged now, today's code). The runs are marked redraw. Queued; asked twice while waiting, once.
+    // 2026-12-06: after a fix the lines stayed as the checks had drawn them (the hours ahead repeating the day before) until the next check.
+    public lastRedraw: number | undefined;
+    public redrawState: { running: boolean; done?: number; total?: number; since?: number; finishedAt?: number } = { running: false };
+    public redraw(since?: number, now: number = Date.now()): Promise<void> {
+        return this.enqueue('redraw', async () => {
+            const fits = this.readRows<BenchFitRow>(FITS_FILE).filter(f => f && !f.replay && f.t <= now);
+            const start = typeof since === 'number' && since < now ? since : now;
+            this.redrawState = { running: true, done: 0, since: typeof since === 'number' ? since : undefined };
+            try {
+                const from = start - (this.maxFitDays() + 20) * DAY_MS;
+                await this.warmFor(from, now);
+                const inp = await this.gatherInputsAsync(from, now);
+                await yieldIfDue();
+                if (typeof since !== 'number') {
+                    const latest = new Map<string, BenchFitRow>();
+                    for (const f of fits) { const k = f.id + '|' + f.v, o = latest.get(k); if (!o || f.t >= o.t) latest.set(k, f); }
+                    this.redrawState.total = 1;
+                    this.fcProjections(inp, Array.from(latest.values()), now, v => !v.retired, { redraw: true });
+                    this.redrawState.done = 1;
+                }
+                else {
+                    // the checks since then: the times fits were frozen (live, not replay)
+                    const times = Array.from(new Set(fits.filter(f => f.t >= start).map(f => f.t))).sort((a, b) => a - b);
+                    this.redrawState.total = times.length;
+                    const out: any[] = [];
+                    const keep = this.readRows<any>(FC_RUNS_FILE).filter(r => !(r.kind === 'run' && r.run >= start && r.run <= now));
+                    for (const t of times) {
+                        const at = fits.filter(f => f.t === t);
+                        this.fcProjections(inp, at, t, v => !v.retired, { redraw: true }, out);
+                        this.redrawState.done = (this.redrawState.done || 0) + 1;
+                        await yieldIfDue();
+                    }
+                    this.writeAllRows(FC_RUNS_FILE, keep.concat(out).sort((a, b) => (a.run || a.t) - (b.run || b.t)));
+                    logger.info(`SWG Assist bench: redrew the FC projections of ${times.length} check${times.length === 1 ? '' : 's'} since ${new Date(start).toISOString()} (${out.length} runs).`);
+                }
+                this.lastRedraw = now;
+            }
+            finally { this.redrawState.running = false; this.redrawState.finishedAt = Date.now(); }
+        });
     }
     // The logged FC projection runs of a variant id (any version) that reach into [from, to].
     public fcRuns(id: string, from: number, to: number): any[] {
