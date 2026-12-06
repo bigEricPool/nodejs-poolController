@@ -7,7 +7,7 @@
 //     apparent gallons = pounds x 119826 / (after - before x factor)          (119826 = mg per lb / L per gal)
 // An addition with another addition, an hour of missing salt or a rise under SALT_MIN_RISE ppm in its window is left out. Stabilizer additions
 // give the same from the CYA tests (rounded to 5 or 10 ppm, so much rougher). Shown only: nothing here is fed back into the models.
-import type { WaterBalance } from './AutoSwgBenchWater';
+import type { WaterBalance, WaterFit, WaterSettings } from './AutoSwgBenchWater';
 import { balanceFactor, meanDepthInches } from './AutoSwgBenchWater';
 import { CyaAddition, Dilution, polygonArea, defaultRainK } from './AutoSwgBenchCya';
 import { BenchHour, DAY_MS, poundsToPpm } from './AutoSwgBenchModel';
@@ -89,7 +89,7 @@ export function saltOffsets(tests: { t: number; v: number }[], rows: BenchHour[]
 export interface ParamsIn {
     now: number; gallonsEntered: number; poolMathGallons: number; outline: [number, number][]; deckToWaterIn: number;
     rows: BenchHour[]; saltAdds: SaltAdditionIn[]; stabAdds: (CyaAddition & { grams?: number })[]; cyaTests: CyaTestIn[]; saltTests: { t: number; v: number }[];
-    water: WaterBalance | undefined; rainK: number; evapScale: number; factor7?: number; factor30?: number;
+    water: WaterBalance | undefined; rainK: number; evapScale: number; factor7?: number; factor30?: number; waterInUse?: WaterSettings; waterFit?: WaterFit;
     cellLbsPerDay: number; mainFit?: { id: string; v: number; t: number; fit: any }; phFits: any[]; acidStrengths: number[];
 }
 export function modelParameters(p: ParamsIn): { at: string; params: { [k: string]: Param } } {
@@ -118,7 +118,18 @@ export function modelParameters(p: ParamsIn): { at: string; params: { [k: string
         spillMargin: { value: p.deckToWaterIn, unit: 'in', source: 'entered', note: 'the water rises this far before it spills (the deck to the water)' },
         rainKPhysical: { value: round(defaultRainK(area, p.gallonsEntered) * 100, 2), unit: '%/in', source: 'measured', note: 'one inch of rain over the outline, against the entered gallons' },
         rainKInUse: { value: round(p.rainK * 100, 2), unit: '%/in', source: 'fitted', note: 'what the CYA path uses (the settings, else physical; a storm may count up to 2x when the salt shows runoff)' },
-        evapScale: { value: p.evapScale, source: 'entered', note: 'times the evaporation formula (Smith, Lof and Jones 1994)' },
+        evapScale: (() => {
+            const f = p.waterFit, used = p.waterInUse && p.waterInUse.evapScale;
+            const fitted = f && typeof f.evapScale === 'number' && typeof used === 'number' && used === f.evapScale;
+            return fitted ? { value: round(used, 2), source: 'fitted' as const, n: f.dry, note: `times the evaporation formula (Smith, Lof and Jones 1994), fitted from ${f.dry} dry stretch${f.dry === 1 ? '' : 'es'} between level readings (entered ${p.evapScale})` }
+                : { value: p.evapScale, source: 'entered' as const, note: 'times the evaporation formula (Smith, Lof and Jones 1994); log level readings over a few dry days to fit it' };
+        })(),
+        rainFactor: (() => {
+            const f = p.waterFit, used = p.waterInUse && typeof p.waterInUse.rainFactor === 'number' ? p.waterInUse.rainFactor : 1;
+            const fitted = f && typeof f.rainFactor === 'number' && used === f.rainFactor;
+            return fitted ? { value: round(used, 2), unit: 'x gauge', source: 'fitted' as const, n: f.wet, note: `the rain reaching the pool for each inch at the gauge (the deck or a roof draining in), fitted from ${f.wet} wet stretch${f.wet === 1 ? '' : 'es'} between level readings` }
+                : { value: round(used, 2), unit: 'x gauge', source: 'entered' as const, note: 'the rain reaching the pool for each inch at the gauge; log level readings before and after rain to fit it' };
+        })(),
         concentration7d: { value: typeof p.factor7 === 'number' ? round(p.factor7, 4) : undefined, source: 'measured', note: 'the share of the water of 7 days ago still in the pool (rain, evaporation, the water log)' },
         concentration30d: { value: typeof p.factor30 === 'number' ? round(p.factor30, 4) : undefined, source: 'measured' },
         cellPpmPerHour: { value: round(poundsToPpm(p.cellLbsPerDay / 24, p.gallonsEntered), 3), unit: 'ppm/h at 100%', source: 'entered', note: `${p.cellLbsPerDay} lb/day rated, over the entered gallons` },

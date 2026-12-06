@@ -9,6 +9,15 @@
 // So only rain, evaporation and added water change a concentration; removing water and spilling change the level, which is what a trip needs to know.
 // Water removed and not logged leaves the level reading high (and spill early), but the concentrations stay right.
 //
+// Rain into the pool can be more than the gauge's (the deck or a roof draining into it): every hour's rain counts rainFactor times (1 unless set or
+// fitted). A storm's extra runoff that the salt shows (AutoSwgBenchCya.ts setRunoff) is on top of that.
+//
+// Level readings (kind 'level' in the water log: inches above (+) or below (-) a mark you choose, such as a tile line) fit the two numbers the
+// weather alone cannot (fitWaterFromLevels): between two readings the level changes by rainFactor x rain - evapScale x evaporation, net of the
+// water logged added or removed. A dry stretch (under DRY_RAIN_IN of rain) gives evapScale; a wet one (WET_RAIN_IN or more) then gives rainFactor.
+// With fitFromLevels on (the default) the fitted values are used in place of the entered ones once there are enough readings; until then the
+// entered ones are. Only readings up to the moment a path is built for are used, so a replay sees what was known then.
+//
 // Evaporation: Smith, Lof and Jones (1994), measured on an outdoor pool, E = (0.089 + 0.0782 V)(Pw - Pa) / Y in kg/(m2 s), V the wind (m/s),
 // Pw the vapour pressure at the water temperature, Pa the air's (kPa, from its temperature and humidity), Y = 2450 kJ/kg; times evapScale.
 
@@ -21,15 +30,21 @@ const GAL_PER_FT3 = 7.48052;
 
 // The hour's inputs the balance reads (a BenchHour has them; `t` is the end of the hour).
 export interface WaterHour { t: number; rain?: number; temp?: number; air?: number; rh?: number; wind?: number; }
-export interface WaterEvent { id?: string; t: number; kind: 'add' | 'remove'; inches: number; note?: string; }
+// A water log entry. 'add' and 'remove' carry `inches` (above 0); 'level' carries `level`, the reading against your mark (inches, + above it).
+export interface WaterEvent { id?: string; t: number; kind: 'add' | 'remove' | 'level'; inches?: number; level?: number; note?: string; }
 export interface WaterSettings {
     evapScale: number;          // times the evaporation formula (1; 0 turns evaporation off)
+    rainFactor?: number;        // times the gauge's rain that reaches the pool (1; more when the deck or a roof drains into it)
+    fitFromLevels?: boolean;    // use evapScale and rainFactor fitted from the level readings when there are enough (true)
     spillInches?: number;       // inches above the normal level where water goes over the edge (not set: the geometry's deck-to-water)
 }
-export const DEFAULT_WATER_SETTINGS: WaterSettings = { evapScale: 1 };
+export const DEFAULT_WATER_SETTINGS: WaterSettings = { evapScale: 1, rainFactor: 1, fitFromLevels: true };
+export const EVAP_SCALE_MAX = 3, RAIN_FACTOR_MIN = 0.5, RAIN_FACTOR_MAX = 3;
 export function normalizeWaterSettings(raw: any): WaterSettings {
-    const s: WaterSettings = { evapScale: DEFAULT_WATER_SETTINGS.evapScale };
-    if (raw && raw.evapScale !== undefined && raw.evapScale !== null && raw.evapScale !== '' && isFinite(Number(raw.evapScale))) s.evapScale = Math.max(0, Math.min(3, Number(raw.evapScale)));
+    const s: WaterSettings = { evapScale: DEFAULT_WATER_SETTINGS.evapScale, rainFactor: DEFAULT_WATER_SETTINGS.rainFactor, fitFromLevels: DEFAULT_WATER_SETTINGS.fitFromLevels };
+    if (raw && raw.evapScale !== undefined && raw.evapScale !== null && raw.evapScale !== '' && isFinite(Number(raw.evapScale))) s.evapScale = Math.max(0, Math.min(EVAP_SCALE_MAX, Number(raw.evapScale)));
+    if (raw && raw.rainFactor !== undefined && raw.rainFactor !== null && raw.rainFactor !== '' && isFinite(Number(raw.rainFactor))) s.rainFactor = Math.max(RAIN_FACTOR_MIN, Math.min(RAIN_FACTOR_MAX, Number(raw.rainFactor)));
+    if (raw && typeof raw.fitFromLevels === 'boolean') s.fitFromLevels = raw.fitFromLevels;
     if (raw && raw.spillInches !== undefined && raw.spillInches !== null && raw.spillInches !== '' && isFinite(Number(raw.spillInches))) s.spillInches = Math.max(0, Math.min(36, Number(raw.spillInches)));
     return s;
 }
@@ -56,18 +71,21 @@ export interface WaterBalance {
     level: Float64Array;           // inches above (+) or below (-) the level at the first row, at each row's end
     logConc: Float64Array;         // the log of the concentration factor from the first row's start to each row's end (cumulative)
     evap: Float64Array;            // inches evaporated in the row
+    rain: Float64Array;            // inches of rain that reached the pool in the row (the gauge's times rainFactor and a storm's runoff)
     spilled: Float64Array;         // inches spilled in the row
     events: WaterEvent[];          // the water log entries applied
 }
 
-// The balance over `rows` (oldest first). `rainMult(i)` scales a row's rain (a storm's runoff, see Dilution.setRunoff). `waterTempAt` is the water
-// temperature for a row that has none (PoolMath's tests); without either the air temperature plus 2 F is used.
+// The balance over `rows` (oldest first). Each row's rain counts rainFactor times, and `rainMult(i)` scales it further (a storm's runoff, see
+// Dilution.setRunoff). `waterTempAt` is the water temperature for a row that has none (PoolMath's tests); without either the air temperature plus 2 F
+// is used. Level readings in `events` change nothing here.
 export function waterBalance(rows: WaterHour[], depth: number, s: WaterSettings, events: WaterEvent[] = [], opts: { rainMult?: (i: number) => number; waterTempAt?: (t: number) => number | undefined; spillInches?: number; startLevel?: number } = {}): WaterBalance {
     const n = rows.length;
-    const out: WaterBalance = { depth: depth, t: rows.map(r => r.t), level: new Float64Array(n), logConc: new Float64Array(n), evap: new Float64Array(n), spilled: new Float64Array(n), events: [] };
+    const out: WaterBalance = { depth: depth, t: rows.map(r => r.t), level: new Float64Array(n), logConc: new Float64Array(n), evap: new Float64Array(n), rain: new Float64Array(n), spilled: new Float64Array(n), events: [] };
     if (!(depth > 0)) return out;
     const spill = typeof s.spillInches === 'number' ? s.spillInches : (typeof opts.spillInches === 'number' ? opts.spillInches : Infinity);
-    const evs = events.filter(e => e && isFinite(e.t) && e.inches > 0).sort((a, b) => a.t - b.t);
+    const rf = typeof s.rainFactor === 'number' && s.rainFactor > 0 ? s.rainFactor : 1;
+    const evs = events.filter(e => e && isFinite(e.t) && (e.kind === 'add' || e.kind === 'remove') && e.inches > 0).sort((a, b) => a.t - b.t);
     let ei = 0, level = opts.startLevel || 0, lc = 0, lastWater: number | undefined;
     while (ei < evs.length && n && evs[ei].t <= rows[0].t - HOUR_MS) ei++;
     for (let i = 0; i < n; i++) {
@@ -78,12 +96,13 @@ export function waterBalance(rows: WaterHour[], depth: number, s: WaterSettings,
         if (typeof wt === 'number') lastWater = wt; else if (typeof lastWater === 'number' && i > 0 && r.t - rows[i - 1].t <= 3 * DAY_MS) wt = lastWater;
         if (typeof wt !== 'number' && typeof r.air === 'number') wt = r.air + 2;
         const e = s.evapScale > 0 && typeof wt === 'number' && typeof r.air === 'number' && typeof r.rh === 'number' ? s.evapScale * evaporationInPerHour(wt, r.air, r.rh, r.wind) : 0;
-        const rain = typeof r.rain === 'number' && r.rain > 0 ? r.rain * (opts.rainMult ? opts.rainMult(i) : 1) : 0;
+        const rain = typeof r.rain === 'number' && r.rain > 0 ? r.rain * rf * (opts.rainMult ? opts.rainMult(i) : 1) : 0;
         const v0 = vol();
         const v1 = Math.max(depth * 0.5, v0 + rain - e);
         lc += Math.log(v0 / v1);
         level += rain - e;
         out.evap[i] = e;
+        out.rain[i] = rain;
         // the water log in this hour
         while (ei < evs.length && evs[ei].t <= r.t) {
             const x = evs[ei++];
@@ -113,6 +132,82 @@ export function hourFactor(depth: number, rain: number, evap: number): number {
     return depth / Math.max(depth * 0.5, depth + Math.max(0, rain) - Math.max(0, evap));
 }
 
+// ---------------------------------------------------------------- fitting evaporation and rain from level readings
+
+export const DRY_RAIN_IN = 0.1;        // a stretch with less rain than this is dry: it fits evapScale
+export const WET_RAIN_IN = 0.5;        // a stretch with this much rain or more is wet: it fits rainFactor
+export const FIT_MIN_EVAP_IN = 0.3;    // evapScale needs dry stretches whose formula evaporation adds up to this
+export const FIT_MIN_RAIN_IN = 0.75;   // rainFactor needs wet stretches whose rain adds up to this
+const PAIR_MIN_MS = 12 * HOUR_MS, PAIR_MAX_MS = 30 * DAY_MS;
+
+// The rain (the gauge's) and evaporation (the formula at evapScale 1) of each row, cumulative, for the stretches between level readings. Built once
+// for a set of rows: waterBalance with rainFactor 1, no runoff, no water log and no spill.
+export interface WaterCalibration { t: number[]; cumRain: Float64Array; cumEvap: Float64Array; }
+export function waterCalibration(rows: WaterHour[], depth: number, waterTempAt?: (t: number) => number | undefined): WaterCalibration {
+    const b = waterBalance(rows, depth > 0 ? depth : 1, { evapScale: 1, rainFactor: 1 }, [], { waterTempAt: waterTempAt, spillInches: Infinity });
+    const n = b.t.length, cumRain = new Float64Array(n), cumEvap = new Float64Array(n);
+    let r = 0, e = 0;
+    for (let i = 0; i < n; i++) { r += b.rain[i]; e += b.evap[i]; cumRain[i] = r; cumEvap[i] = e; }
+    return { t: b.t, cumRain: cumRain, cumEvap: cumEvap };
+}
+// One stretch between two level readings: the level change net of the water logged added or removed, and the rain and formula evaporation in it.
+export interface LevelPair { t1: number; t2: number; change: number; net: number; rain: number; evap: number; kind: 'dry' | 'wet' | 'mixed'; }
+export interface WaterFit {
+    evapScale?: number;         // fitted (undefined: not enough dry stretches)
+    rainFactor?: number;        // fitted (undefined: not enough wet stretches)
+    dry: number; wet: number;   // stretches used
+    pairs: LevelPair[];         // every stretch between consecutive readings the rows cover
+}
+// The fit from the level readings in `events` up to asOf. `entered` is used for evaporation in the wet stretches when no evapScale could be fitted.
+export function fitWaterFromLevels(cal: WaterCalibration, events: WaterEvent[], asOf: number, entered: WaterSettings): WaterFit {
+    const out: WaterFit = { dry: 0, wet: 0, pairs: [] };
+    const n = cal.t.length;
+    if (!n) return out;
+    const idx = (t: number) => { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (cal.t[m] <= t) lo = m + 1; else hi = m; } return lo - 1; };
+    const sum = (a: Float64Array, t1: number, t2: number) => { const i = idx(t1), j = idx(t2); return (j >= 0 ? a[j] : 0) - (i >= 0 ? a[i] : 0); };
+    const known = events.filter(e => e && e.t <= asOf);
+    const levels = known.filter(e => e.kind === 'level' && typeof e.level === 'number' && isFinite(e.level)).sort((a, b) => a.t - b.t);
+    const first = cal.t[0] - HOUR_MS, last = cal.t[n - 1];
+    for (let i = 1; i < levels.length; i++) {
+        const a = levels[i - 1], b = levels[i];
+        if (b.t - a.t < PAIR_MIN_MS || b.t - a.t > PAIR_MAX_MS || a.t < first || b.t > last) continue;
+        let logged = 0;
+        for (const e of known) if (e.t > a.t && e.t <= b.t && e.inches > 0) logged += e.kind === 'add' ? e.inches : e.kind === 'remove' ? -e.inches : 0;
+        const change = b.level - a.level, net = change - logged;
+        const rain = sum(cal.cumRain, a.t, b.t), evap = sum(cal.cumEvap, a.t, b.t);
+        out.pairs.push({ t1: a.t, t2: b.t, change: change, net: net, rain: rain, evap: evap, kind: rain < DRY_RAIN_IN ? 'dry' : rain >= WET_RAIN_IN ? 'wet' : 'mixed' });
+    }
+    // evapScale: the level fell by evapScale x the formula's evaporation (less the little rain, at the entered rain factor)
+    const rf0 = typeof entered.rainFactor === 'number' ? entered.rainFactor : 1;
+    const dry = out.pairs.filter(p => p.kind === 'dry' && p.evap > 0);
+    const dryEvap = dry.reduce((x, p) => x + p.evap, 0);
+    if (dry.length && dryEvap >= FIT_MIN_EVAP_IN) {
+        const lost = dry.reduce((x, p) => x + (rf0 * p.rain - p.net), 0);
+        out.evapScale = Math.max(0, Math.min(EVAP_SCALE_MAX, lost / dryEvap));
+        out.dry = dry.length;
+    }
+    // rainFactor: the level rose by rainFactor x rain less the evaporation at the evapScale in force
+    const es = typeof out.evapScale === 'number' ? out.evapScale : entered.evapScale;
+    const wet = out.pairs.filter(p => p.kind === 'wet');
+    const wetRain = wet.reduce((x, p) => x + p.rain, 0);
+    if (wet.length && wetRain >= FIT_MIN_RAIN_IN) {
+        const gained = wet.reduce((x, p) => x + (p.net + es * p.evap), 0);
+        out.rainFactor = Math.max(RAIN_FACTOR_MIN, Math.min(RAIN_FACTOR_MAX, gained / wetRain));
+        out.wet = wet.length;
+    }
+    return out;
+}
+// The settings in force: the entered ones, with the fitted values in their place when fitFromLevels is on and they could be fitted.
+export function effectiveWaterSettings(entered: WaterSettings, fit?: WaterFit): WaterSettings {
+    const s: WaterSettings = Object.assign({}, entered);
+    if (typeof s.rainFactor !== 'number') s.rainFactor = 1;
+    if (fit && entered.fitFromLevels !== false) {
+        if (typeof fit.evapScale === 'number') s.evapScale = fit.evapScale;
+        if (typeof fit.rainFactor === 'number') s.rainFactor = fit.rainFactor;
+    }
+    return s;
+}
+
 // ---------------------------------------------------------------- the local water log (until PoolMath can log water changes)
 
 const LOG_FILE = 'waterLog.json';
@@ -120,10 +215,21 @@ function logPath(): string { return dataFile(LOG_FILE); }
 export function normalizeWaterEvent(raw: any): WaterEvent | undefined {
     if (!raw) return undefined;
     const t = typeof raw.t === 'number' ? raw.t : new Date(raw.t).getTime();
-    const inches = Number(raw.inches);
-    const kind = raw.kind === 'add' || raw.kind === 'remove' ? raw.kind : undefined;
-    if (!kind || !isFinite(t) || !(inches > 0) || inches > 60) return undefined;
-    const e: WaterEvent = { t: t, kind: kind, inches: Math.round(inches * 100) / 100 };
+    const kind = raw.kind === 'add' || raw.kind === 'remove' || raw.kind === 'level' ? raw.kind : undefined;
+    if (!kind || !isFinite(t)) return undefined;
+    let e: WaterEvent;
+    if (kind === 'level') {
+        // the reading against your mark: + above it, - below; a number is needed (0 is a reading too)
+        if (raw.level === undefined || raw.level === null || raw.level === '') return undefined;
+        const level = Number(raw.level);
+        if (!isFinite(level) || Math.abs(level) > 36) return undefined;
+        e = { t: t, kind: kind, level: Math.round(level * 100) / 100 };
+    }
+    else {
+        const inches = Number(raw.inches);
+        if (!(inches > 0) || inches > 60) return undefined;
+        e = { t: t, kind: kind, inches: Math.round(inches * 100) / 100 };
+    }
     if (typeof raw.note === 'string' && raw.note.trim()) e.note = raw.note.trim().slice(0, 200);
     e.id = typeof raw.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(raw.id) ? raw.id : `w${t.toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
     return e;

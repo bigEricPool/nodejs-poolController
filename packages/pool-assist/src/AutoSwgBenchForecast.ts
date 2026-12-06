@@ -111,8 +111,9 @@ export class BenchForecastLog {
 export const benchForecastLog = new BenchForecastLog();
 
 // A snapshot as the model's forecast: by hour end, the sun, the rain and the water balance factor (rain in, evaporation out at `depth` inches, the
-// water held at `waterF`, else the air plus 2 F). `clearness` is the recent clearness, for hours past the snapshot.
-export function forecastFor(snap: ForecastSnapshot | undefined, clearness: number | undefined, depth: number, waterF: number | undefined, evapScale: number = 1): BenchForecast | undefined {
+// water held at `waterF`, else the air plus 2 F; the rain reaching the pool is `rainFactor` times the forecast's, see AutoSwgBenchWater.ts).
+// `clearness` is the recent clearness, for hours past the snapshot. `rain` stays the forecast's own (the gauge's).
+export function forecastFor(snap: ForecastSnapshot | undefined, clearness: number | undefined, depth: number, waterF: number | undefined, evapScale: number = 1, rainFactor: number = 1): BenchForecast | undefined {
     if (!snap) return typeof clearness === 'number' ? { clearness: clearness } : undefined;
     const hours = new Map<number, ForecastHour>();
     for (const [t, sun, rain, air, rh, wind] of snap.hours) {
@@ -122,7 +123,7 @@ export function forecastFor(snap: ForecastSnapshot | undefined, clearness: numbe
         if (depth > 0) {
             const wt = typeof waterF === 'number' ? waterF : (typeof air === 'number' ? air + 2 : undefined);
             const e = evapScale > 0 && typeof wt === 'number' && typeof air === 'number' && typeof rh === 'number' ? evapScale * evaporationInPerHour(wt, air, rh, typeof wind === 'number' ? wind : 0) : 0;
-            h.dil = hourFactor(depth, h.rain || 0, e);
+            h.dil = hourFactor(depth, (h.rain || 0) * (rainFactor > 0 ? rainFactor : 1), e);
         }
         hours.set(t, h);
     }

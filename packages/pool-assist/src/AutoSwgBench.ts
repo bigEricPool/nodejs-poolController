@@ -54,11 +54,11 @@ import {
     Interval, intervalsFrom, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
     ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, plainPath, VARIANT_TAGS, warmSun
 } from './AutoSwgBenchModel';
-import { balanceFactor, meanDepthInches, normalizeWaterSettings, WaterBalance, waterLog, WaterSettings } from './AutoSwgBenchWater';
+import { balanceFactor, meanDepthInches, normalizeWaterSettings, WaterBalance, WaterCalibration, waterCalibration, waterLog, WaterSettings } from './AutoSwgBenchWater';
 import { forecastFor, waterTempBefore } from './AutoSwgBenchForecast';
 import {
     CyaAddition, CyaAdvice, cyaAdvice, CyaPath, cyaPath, CyaSettings, defaultRainK, DriftCheck, modelDrift, normalizeCyaSettings, pathSamples, pathVsTests, polygonArea,
-    tfpSwgFc, WaterTemp, Dilution
+    tfpSwgFc, WaterTemp, Dilution, waterTempLookup
 } from './AutoSwgBenchCya';
 import {
     acidAdvice, AcidAdvice, acidChecks, borAt, borateChecks, chAt, ChemContext, chemFromEntries, ChemScoreRow, ChemSettings, chemSummary, csi, csiAt,
@@ -496,7 +496,13 @@ class AutoSwgBench {
         const waterTemps = poolMathWaterTemps();
         const settings = this.getSettings();
         const defaultK = defaultRainK(polygonArea(settings.geometry.outline), gallons);
-        const water = this.waterOptions(gallons);
+        const water: any = this.waterOptions(gallons);
+        // the rain and formula evaporation of the long rows, once, for fitting evaporation and rain from the level readings (see AutoSwgBenchWater.ts)
+        if (water) {
+            let cal: WaterCalibration | undefined;
+            const temps = waterTemps.filter(x => isFinite(x.f)).sort((a, b) => a.t - b.t);
+            water.calibration = () => cal || (cal = waterCalibration(long.rows, water.depth, waterTempLookup(temps)));
+        }
         const memo = new Map<number, CyaPath>();
         const pathAt = (asOf: number): CyaPath => {
             let p = memo.get(asOf);
@@ -590,7 +596,14 @@ class AutoSwgBench {
     // and the recent clearness. Undefined when it knows neither.
     private forecastAt(inp: ReturnType<AutoSwgBench['gatherInputs']>, fit: BenchFitRow) {
         const w = this.waterOptions(inp.gallons);
-        return forecastFor(forecastAt(fit.t), fit.clearness, w ? w.depth : 0, waterTempBefore(inp.rows, fit.t), this.getSettings().water.evapScale);
+        const ws = this.waterSettingsAt(inp, fit.t);
+        return forecastFor(forecastAt(fit.t), fit.clearness, w ? w.depth : 0, waterTempBefore(inp.rows, fit.t), ws.evapScale, ws.rainFactor);
+    }
+    // The water settings in force at t: fitted from the level readings known then when there are enough, else the entered ones.
+    private waterSettingsAt(inp: ReturnType<AutoSwgBench['gatherInputs']>, t: number): WaterSettings {
+        let ws: WaterSettings | undefined;
+        try { ws = inp.cyaPathAt(Math.min(t, Date.now())).waterSettings; } catch (err) { ws = undefined; }
+        return ws || this.getSettings().water;
     }
     // A live variant with dilution: what the water balance adds to SWG Assist's projection over a gap. SWG Assist's burn average already holds the
     // dilution of its window, so only the gap's dilution beyond that average counts (the 14-day average less its net of dilution).
@@ -1177,6 +1190,7 @@ class AutoSwgBench {
             rows: c.rows, saltAdds: archivedSaltAdditions().map(a => ({ t: a.ts.getTime(), pounds: a.pounds })),
             stabAdds: archivedStabilizerAdditions(gallons || undefined).map(a => ({ t: a.ts.getTime(), ppm: a.ppm, grams: a.grams })),
             cyaTests: c.cya, saltTests: saltTests, water: bal, rainK: path0.rainK, evapScale: s.water.evapScale,
+            waterInUse: path0.waterSettings, waterFit: path0.waterFit,
             factor7: bal ? balanceFactor(bal, now - 7 * DAY_MS, now) : undefined, factor30: bal ? balanceFactor(bal, now - 30 * DAY_MS, now) : undefined,
             cellLbsPerDay: chlor ? chlor.cellLbsPerDay : (cfg.swgLbsPerDay || 0),
             mainFit: mainFit ? { id: mainFit.id, v: mainFit.v, t: mainFit.t, fit: mainFit.fit } : undefined, phFits: phFits, acidStrengths: strengths
@@ -1337,20 +1351,30 @@ class AutoSwgBench {
         const gallons = cfg.gallons > 0 ? cfg.gallons : 0;
         const w = this.waterOptions(gallons);
         const inp = this.cyaInputs(gallons, now);
-        const bal: WaterBalance | undefined = inp.pathAt(now).water;
+        const pathNow = inp.pathAt(now);
+        const bal: WaterBalance | undefined = pathNow.water;
+        const ws: WaterSettings = pathNow.waterSettings || this.getSettings().water;
         const iso = (t: number) => new Date(t).toISOString();
-        const base: any = { settings: this.getSettings().water, depth: w ? round(w.depth, 1) : undefined, spillInches: w ? w.spillInches : undefined, log: waterEvents().map(e => Object.assign({}, e, { t: iso(e.t) })), forecast: (() => { const f = forecastSource(); return f ? f.status() : { snapshots: 0, error: 'the forecast is not available' }; })() };
+        const wf = pathNow.waterFit;
+        // what the level readings say: the settings in force, what was fitted from how many stretches, and each stretch between two readings
+        const fit = {
+            evapScale: round(ws.evapScale, 2), rainFactor: round(typeof ws.rainFactor === 'number' ? ws.rainFactor : 1, 2), fitFromLevels: this.getSettings().water.fitFromLevels !== false,
+            fittedEvapScale: wf && typeof wf.evapScale === 'number' ? round(wf.evapScale, 2) : undefined, dryStretches: wf ? wf.dry : 0,
+            fittedRainFactor: wf && typeof wf.rainFactor === 'number' ? round(wf.rainFactor, 2) : undefined, wetStretches: wf ? wf.wet : 0,
+            pairs: wf ? wf.pairs.map(x => ({ t1: iso(x.t1), t2: iso(x.t2), change: round(x.change), net: round(x.net), rain: round(x.rain), evap: round(x.evap), kind: x.kind })) : []
+        };
+        const base: any = { settings: this.getSettings().water, inUse: fit, depth: w ? round(w.depth, 1) : undefined, spillInches: w ? w.spillInches : undefined, log: waterEvents().map(e => Object.assign({}, e, { t: iso(e.t) })), forecast: (() => { const f = forecastSource(); return f ? f.status() : { snapshots: 0, error: 'the forecast is not available' }; })() };
         if (!bal || !bal.t.length) return Object.assign(base, { note: 'No water balance: the pool needs gallons (SWG Assist settings) and an outline (bench geometry).' });
         const n = bal.t.length, from = now - d * DAY_MS;
-        const byDay = new Map<string, { rain: number; evap: number; spilled: number }>();
+        const byDay = new Map<string, { rain: number; rainIn: number; evap: number; spilled: number }>();
         const samples: [string, number][] = [];
         for (let i = 0; i < n; i++) {
             const t = bal.t[i];
             if (t <= from) continue;
             const day = localDate(t - 1);
-            const x = byDay.get(day) || { rain: 0, evap: 0, spilled: 0 };
+            const x = byDay.get(day) || { rain: 0, rainIn: 0, evap: 0, spilled: 0 };
             const r = inp.rows[i];
-            x.rain += r && typeof r.rain === 'number' ? r.rain : 0; x.evap += bal.evap[i]; x.spilled += bal.spilled[i];
+            x.rain += r && typeof r.rain === 'number' ? r.rain : 0; x.rainIn += bal.rain[i]; x.evap += bal.evap[i]; x.spilled += bal.spilled[i];
             byDay.set(day, x);
             if (t % (6 * HOUR_MS) === 0) samples.push([iso(t), round(bal.level[i])]);
         }
@@ -1360,12 +1384,13 @@ class AutoSwgBench {
         const ahead: { t: string; level: number; rain: number; evap: number }[] = [];
         let spillAt: string | undefined, maxLevel = levelNow;
         if (snap && w) {
-            const fc = forecastFor(snap, undefined, w.depth, waterTempBefore(inp.rows, now), w.settings.evapScale);
+            const fc = forecastFor(snap, undefined, w.depth, waterTempBefore(inp.rows, now), ws.evapScale, ws.rainFactor);
+            const rf = typeof ws.rainFactor === 'number' ? ws.rainFactor : 1;
             let level = levelNow, rain = 0, evap = 0;
             for (const [t, , r] of snap.hours) {
                 if (t <= bal.t[n - 1]) continue;
                 const h = fc && fc.hours ? fc.hours.get(t) : undefined;
-                const rr = typeof r === 'number' ? Math.max(0, r) : 0;
+                const rr = typeof r === 'number' ? Math.max(0, r) * rf : 0;
                 // the hour's evaporation back out of its factor: depth / (depth + rain - evap) = f
                 const e = h && typeof h.dil === 'number' && h.dil > 0 ? Math.max(0, w.depth + rr - w.depth / h.dil) : 0;
                 level += rr - e; rain += rr; evap += e;
@@ -1377,7 +1402,7 @@ class AutoSwgBench {
         return Object.assign(base, {
             levelNow: round(levelNow), levelNote: 'inches against the level at the start of the rows; logged water removed lowers it, unlogged removal leaves it high',
             factor: { days7: round(balanceFactor(bal, now - 7 * DAY_MS, now), 4), days30: round(balanceFactor(bal, now - 30 * DAY_MS, now), 4) },
-            days: Array.from(byDay.entries()).map(([day, x]) => ({ date: day, rain: round(x.rain), evap: round(x.evap), spilled: round(x.spilled) })),
+            days: Array.from(byDay.entries()).map(([day, x]) => ({ date: day, rain: round(x.rain), rainIn: round(x.rainIn), evap: round(x.evap), spilled: round(x.spilled) })),
             level: samples, ahead: ahead, aheadMax: round(maxLevel), spillAhead: spillAt, forecastAt: snap ? iso(snap.t) : undefined
         });
     }

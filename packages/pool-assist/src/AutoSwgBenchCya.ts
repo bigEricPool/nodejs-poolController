@@ -26,7 +26,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //      water temperature, else 80 F). Test pairs never feed back into the rate.
 //   3. Dilution, from a source that is a setting:
 //        rain   the water balance (AutoSwgBenchWater.ts) when the pool's depth is known: rain and logged added water dilute, evaporation
-//               concentrates, logged removed water and spills change only the level. Without it: each inch of rain replaces a share k of the
+//               concentrates, logged removed water and spills change only the level; the rain counts rainFactor times and the
+//               evaporation evapScale times, both fitted from level readings when there are enough (as known at asOf). Without it: each inch of rain replaces a share k of the
 //               water, k from the pool's area and gallons (physical, not fitted). Either way a storm of
 //               1.5 in or more can bring in runoff: when the salt after it (days 3-7, net of salt added) fell more than one meter step (100 ppm) beyond
 //               what k explains, that storm's inches count up to runoffMax (2) times. Nothing else changes k.
@@ -44,7 +45,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // Past asOf the path goes on with the rain the rows hold (the weather that happened, as a nowcast uses it); additions after asOf are not known.
 
 import { BenchHour, BenchVariant, CyaTest, DAY_MS, Fit, gapDays, HOUR_MS, Interval, consumption, sunFeature } from './AutoSwgBenchModel';
-import { balanceFactor, WaterBalance, waterBalance, WaterEvent, WaterSettings } from './AutoSwgBenchWater';
+import { balanceFactor, effectiveWaterSettings, fitWaterFromLevels, WaterBalance, waterBalance, WaterCalibration, WaterEvent, WaterFit, WaterSettings } from './AutoSwgBenchWater';
 
 export interface CyaAddition { t: number; ppm: number; }
 export interface WaterTemp { t: number; f: number; }      // a water temperature in F (PoolMath's tests)
@@ -184,8 +185,10 @@ export class Dilution {
         return v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2;
     }
     // The storms (rain hours less than EVENT_GAP_HOURS apart) and, for those of RUNOFF_MIN_INCHES or more whose days 3-7 after are known by asOf, the
-    // runoff the salt shows (see 3 at the top). The multipliers then apply to effectiveRain and factor.
-    public setRunoff(k: number, asOf: number, runoffMax: number): RainEvent[] {
+    // runoff the salt shows (see 3 at the top). The multipliers then apply to effectiveRain and factor. `rainFactor` is the water balance's (the
+    // rain that reaches the pool for each inch at the gauge): what the salt is expected to show includes it, so a storm's multiplier is only the
+    // runoff beyond it.
+    public setRunoff(k: number, asOf: number, runoffMax: number, rainFactor: number = 1): RainEvent[] {
         const events: RainEvent[] = [];
         let cur: RainEvent | undefined;
         for (const r of this.rows) {
@@ -198,7 +201,7 @@ export class Dilution {
             const before = this.saltMedian(e.t1 - 3 * DAY_MS, e.t1), after = this.saltMedian(e.t2 + 3 * DAY_MS, e.t2 + 7 * DAY_MS);
             if (!(before > 0) || !(after > 0)) continue;
             const added = this.saltAdded(e.t1 - 3 * DAY_MS, e.t2 + 7 * DAY_MS);
-            const implied = 1 - (after - added) / before, expected = 1 - Math.exp(-k * e.inches);
+            const implied = 1 - (after - added) / before, expected = 1 - Math.exp(-k * e.inches * rainFactor);
             e.saltBefore = before; e.saltAfter = after; e.added = Math.round(added); e.implied = Math.round(implied * 10000) / 10000; e.expected = Math.round(expected * 10000) / 10000;
             if ((implied - expected) * before > SALT_STEP_PPM && expected > 0) e.m = Math.max(1, Math.min(runoffMax, implied / expected));
         }
@@ -257,6 +260,8 @@ export interface CyaPath {
     storms: RainEvent[];        // every storm of RUNOFF_MIN_INCHES or more the salt could judge
     lossNow: number;            // ppm a month at the newest water temperature
     water?: WaterBalance;       // the water balance the rain dilution used (when the pool's depth is known)
+    waterSettings?: WaterSettings;  // the water settings it used: the entered ones, or fitted from the level readings known at asOf
+    waterFit?: WaterFit;        // the fit from the level readings known at asOf
 }
 
 const MIN_CYA = 10;
@@ -265,7 +270,7 @@ const MAX_ADD_SCALE = 3;
 // The CYA path as known at asOf (see the top of the file). `defaultK` is the rain k when the settings do not set one; `waterTemps` are PoolMath's water
 // temperatures, for hours the rows have none.
 export function cyaPath(tests: CyaTest[], additions: CyaAddition[], rows: BenchHour[], settings: CyaSettings, asOf: number,
-    opts: { saltAdds?: CyaAddition[]; defaultK?: number; waterTemps?: WaterTemp[]; water?: { depth: number; settings: WaterSettings; events: WaterEvent[]; spillInches?: number } } = {}): CyaPath {
+    opts: { saltAdds?: CyaAddition[]; defaultK?: number; waterTemps?: WaterTemp[]; water?: { depth: number; settings: WaterSettings; events: WaterEvent[]; spillInches?: number; calibration?: () => WaterCalibration } } = {}): CyaPath {
     const s = settings;
     const known: CyaTest[] = [];
     for (const c of tests.filter(x => x.t <= asOf && x.ppm > 0).sort((a, b) => a.t - b.t)) {
@@ -275,10 +280,13 @@ export function cyaPath(tests: CyaTest[], additions: CyaAddition[], rows: BenchH
     const dil = new Dilution(rows, (opts.saltAdds || []).filter(a => a.t <= asOf));
     const kGeo = typeof opts.defaultK === 'number' ? opts.defaultK : RAIN_K_FALLBACK;
     const k = typeof s.rainK === 'number' ? s.rainK : kGeo;
-    const events = s.source === 'rain' || s.source === 'both' ? dil.setRunoff(k, asOf, s.runoffMax) : [];
-    const temps = (opts.waterTemps || []).filter(w => isFinite(w.f)).sort((a, b) => a.t - b.t);
+    // the water settings in force at asOf: fitted from the level readings known by then, when there are enough (see AutoSwgBenchWater.ts)
     const w = opts.water;
-    const water = w ? dil.setBalance(w.depth, w.settings, w.events.filter(e => e.t <= asOf), { waterTempAt: waterTempLookup(temps), spillInches: w.spillInches }) : undefined;
+    const waterFit = w && w.calibration ? fitWaterFromLevels(w.calibration(), w.events, asOf, w.settings) : undefined;
+    const ws = w ? effectiveWaterSettings(w.settings, waterFit) : undefined;
+    const events = s.source === 'rain' || s.source === 'both' ? dil.setRunoff(k, asOf, s.runoffMax, ws ? ws.rainFactor : 1) : [];
+    const temps = (opts.waterTemps || []).filter(w => isFinite(w.f)).sort((a, b) => a.t - b.t);
+    const water = w ? dil.setBalance(w.depth, ws, w.events.filter(e => e.t <= asOf), { waterTempAt: waterTempLookup(temps), spillInches: w.spillInches }) : undefined;
     // per row: the hour's dilution factor, its loss in ppm, and the stabilizer entering in it (index of the addition, ppm)
     const n = rows.length;
     const fac = new Float64Array(n), loss = new Float64Array(n);
@@ -390,7 +398,8 @@ export function cyaPath(tests: CyaTest[], additions: CyaAddition[], rows: BenchH
     const judged = events.filter(e => typeof e.implied === 'number');
     return {
         at: at, rainK: k, defaultK: kGeo, notes: notes, anchor: last, source: s.source,
-        runoff: judged.filter(e => e.m > 1), storms: judged, lossNow: Math.round(tfpCyaLossPerMonth(lastTemp, s) * 100) / 100, water: water
+        runoff: judged.filter(e => e.m > 1), storms: judged, lossNow: Math.round(tfpCyaLossPerMonth(lastTemp, s) * 100) / 100, water: water,
+        waterSettings: ws, waterFit: waterFit
     };
 }
 // PoolMath's water temperature in force at t (the newest at or before it, within 3 days).
