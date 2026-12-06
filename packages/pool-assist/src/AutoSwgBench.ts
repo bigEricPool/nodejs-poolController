@@ -52,7 +52,7 @@ import {
     BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, chlorinePpm,
     assignTags, CyaSource, EXACT_VARIANT, migrateLiveVariant, moveLiveScores, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, InputStarts, inputStarts,
     Interval, intervalsFrom, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
-    ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, plainPath, VARIANT_TAGS, warmSun
+    ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, swgPlanAt, plainPath, VARIANT_TAGS, warmSun
 } from './AutoSwgBenchModel';
 import { balanceFactor, meanDepthInches, normalizeWaterSettings, WaterBalance, WaterCalibration, waterCalibration, waterLog, WaterSettings } from './AutoSwgBenchWater';
 import { forecastFor, waterTempBefore } from './AutoSwgBenchForecast';
@@ -878,7 +878,8 @@ class AutoSwgBench {
         const last = inp.readings.filter(r => r.t <= now).pop();
         if (!last || now - last.t > FC_MAX_READING_AGE_DAYS * DAY_MS) return;
         const ahead = now + FC_AHEAD_DAYS * DAY_MS;
-        const rows = extendRows(inp.rows, Math.floor(ahead / HOUR_MS) * HOUR_MS);
+        // the hours ahead make what the SWG % in force at the check makes (the SWG entry then), not a repeat of the day before
+        const rows = extendRows(inp.rows, Math.floor(ahead / HOUR_MS) * HOUR_MS, swgPlanAt(inp.sources.swgEntries, now));
         // the weather that happened reaches only to the last hour the station has reported (a daylight hour with no sun yet would stop a model);
         // from there on the forecast takes over
         let seen = last.t;

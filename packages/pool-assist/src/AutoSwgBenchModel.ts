@@ -876,16 +876,45 @@ export function projectLoss(v: BenchVariant, fit: Fit, rows: BenchHour[], cyaTes
     return loss;
 }
 
-// The rows carried on past their end to `until`, hour by hour, for a projection ahead: each new hour repeats the chlorine made and the sun geometry
-// of the same hour a day earlier (the SWG keeps its pattern until the next check), with no weather of its own (a forecast supplies it).
-export function extendRows(rows: BenchHour[], until: number): BenchHour[] {
+// The rows carried on past their end to `until`, hour by hour, for a projection ahead: each new hour repeats the sun geometry of the same hour a
+// day earlier, with no weather of its own (a forecast supplies it). The chlorine made: with `plan` (the SWG % in force: its ppm a day and run
+// hours) the plan's ppm a day, spread over the hours of the day the cell ran in the last week (or, when it did not run, over the run hours
+// centred on 12:10 local time, as for the SWG entries); 0 at 0%. Without a plan each hour repeats the chlorine of the same hour a day earlier.
+// 2026-12-06: that repeat carried the trip's 18% into the days after SWG Assist set 0%, and every bench line rose while FC was falling.
+export function extendRows(rows: BenchHour[], until: number, plan?: { ppmPerDay: number; hrs: number }): BenchHour[] {
     if (!rows.length) return rows;
     const out = rows.slice();
+    const n0 = rows.length;
     for (let t = rows[rows.length - 1].t + HOUR_MS; t <= until; t += HOUR_MS) {
         const prev = out[out.length - 24] || out[out.length - 1];
         out.push({ t: t, gen: prev.gen, genFrom: prev.genFrom, frac: prev.frac, clear: prev.clear, temp: prev.temp, ph: out[out.length - 1].ph });
     }
+    if (!plan || !isFinite(plan.ppmPerDay)) return out;
+    const ppm = Math.max(0, plan.ppmPerDay);
+    // the cell's hours: the chlorine made by hour of the day over the last week
+    const slot = (t: number) => Math.floor((((t - HOUR_MS) % DAY_MS) + DAY_MS) % DAY_MS / HOUR_MS);
+    const shape = new Array(24).fill(0);
+    for (let i = Math.max(0, n0 - 7 * 24); i < n0; i++) if (rows[i].gen > 0) shape[slot(rows[i].t)] += rows[i].gen;
+    const sum = shape.reduce((a, b) => a + b, 0);
+    for (let i = n0; i < out.length; i++) {
+        const r = out[i];
+        let gen = 0;
+        if (ppm > 0 && sum > 0) gen = ppm * shape[slot(r.t)] / sum;
+        else if (ppm > 0 && plan.hrs > 0) {
+            const d = new Date(r.t - HOUR_MS);
+            const startMin = d.getHours() * 60 + d.getMinutes();
+            const lo = 12 * 60 + 10 - plan.hrs * 30, hi = 12 * 60 + 10 + plan.hrs * 30;
+            gen = ppm / plan.hrs * Math.max(0, Math.min(startMin + 60, hi) - Math.max(startMin, lo)) / 60;
+        }
+        out[i] = Object.assign({}, r, { gen: gen, genFrom: 'swg' });
+    }
     return out;
+}
+// The SWG entry in force at `t` (the newest at or before it), as the plan for the hours ahead.
+export function swgPlanAt(entries: { ts: number; ppmPerDay: number; hrs: number }[], t: number): { ppmPerDay: number; hrs: number } | undefined {
+    let best: { ts: number; ppmPerDay: number; hrs: number } | undefined;
+    for (const e of entries || []) if (e && isFinite(e.ts) && e.ts <= t && (!best || e.ts >= best.ts)) best = e;
+    return best && typeof best.ppmPerDay === 'number' ? { ppmPerDay: best.ppmPerDay, hrs: best.hrs } : undefined;
 }
 // A plain variant's FC hour by hour from (t1, f1) to t2: the rows' chlorine less the rate, and the water balance with `dilution`. `dilAt` is a
 // row's factor (a forecast's for hours ahead).
