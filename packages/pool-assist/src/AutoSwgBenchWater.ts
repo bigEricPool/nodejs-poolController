@@ -31,15 +31,27 @@ const GAL_PER_FT3 = 7.48052;
 // The hour's inputs the balance reads (a BenchHour has them; `t` is the end of the hour).
 export interface WaterHour { t: number; rain?: number; temp?: number; air?: number; rh?: number; wind?: number; }
 // A water log entry. 'add' and 'remove' carry `inches` (above 0); 'level' carries `level`, the reading against your mark (inches, + above it).
-export interface WaterEvent { id?: string; t: number; kind: 'add' | 'remove' | 'level'; inches?: number; level?: number; note?: string; }
+// A level from the level sensor (see sensorLevelEvents) also has source 'sensor', its readings (n), their spread (inches) and the equipment
+// signature they were taken in; noFit marks one too spread to fit from (it still resets the balance). Sensor levels are never in waterLog.json.
+export interface WaterEvent {
+    id?: string; t: number; kind: 'add' | 'remove' | 'level'; inches?: number; level?: number; note?: string;
+    source?: 'sensor'; n?: number; spreadIn?: number; sig?: string; noFit?: boolean;
+}
 export interface WaterSettings {
     evapScale: number;          // times the evaporation formula (1; 0 turns evaporation off)
     rainFactor?: number;        // times the gauge's rain that reaches the pool (1; more when the deck or a roof drains into it)
     fitFromLevels?: boolean;    // use evapScale and rainFactor fitted from the level readings when there are enough (true)
     spillInches?: number;       // inches above the normal level where water goes over the edge (not set: the geometry's deck-to-water)
     skimmerTopIn?: number;      // the top of the skimmer opening against your level mark (inches, + above): above it the skimmer stops skimming
+    // The level sensor (njsPC's source.level.daily: one scheduled reading a day against the same mark):
+    useSensorLevels?: boolean;  // use its daily levels like level readings (true)
+    sensorFitSpreadIn?: number; // a daily level whose readings spread more than this (inches) resets the balance but is not fitted from (0.25)
+    sensorGateIn?: number;      // a daily level further than max(this, 3 x its spread) from the balance's level is dropped (1.5 inches)
+    sensorFitMinDays?: number;  // in the fit, a sensor level is used only this many days after the level before it, when that one is a sensor
+                                // level too, so a stretch is long enough to rise above the sensor's noise (2; 0 uses every day)
 }
 export const DEFAULT_WATER_SETTINGS: WaterSettings = { evapScale: 1, rainFactor: 1, fitFromLevels: true };
+export const SENSOR_DEFAULTS = { useSensorLevels: true, sensorFitSpreadIn: 0.25, sensorGateIn: 1.5, sensorFitMinDays: 2 };
 export const EVAP_SCALE_MAX = 3, RAIN_FACTOR_MIN = 0.5, RAIN_FACTOR_MAX = 3;
 export function normalizeWaterSettings(raw: any): WaterSettings {
     const s: WaterSettings = { evapScale: DEFAULT_WATER_SETTINGS.evapScale, rainFactor: DEFAULT_WATER_SETTINGS.rainFactor, fitFromLevels: DEFAULT_WATER_SETTINGS.fitFromLevels };
@@ -48,7 +60,57 @@ export function normalizeWaterSettings(raw: any): WaterSettings {
     if (raw && typeof raw.fitFromLevels === 'boolean') s.fitFromLevels = raw.fitFromLevels;
     if (raw && raw.spillInches !== undefined && raw.spillInches !== null && raw.spillInches !== '' && isFinite(Number(raw.spillInches))) s.spillInches = Math.max(0, Math.min(36, Number(raw.spillInches)));
     if (raw && raw.skimmerTopIn !== undefined && raw.skimmerTopIn !== null && raw.skimmerTopIn !== '' && isFinite(Number(raw.skimmerTopIn))) s.skimmerTopIn = Math.max(-36, Math.min(36, Number(raw.skimmerTopIn)));
+    const numIn = (v: any, lo: number, hi: number, def: number) => v !== undefined && v !== null && v !== '' && isFinite(Number(v)) ? Math.max(lo, Math.min(hi, Number(v))) : def;
+    s.useSensorLevels = raw && typeof raw.useSensorLevels === 'boolean' ? raw.useSensorLevels : SENSOR_DEFAULTS.useSensorLevels;
+    s.sensorFitSpreadIn = numIn(raw && raw.sensorFitSpreadIn, 0, 5, SENSOR_DEFAULTS.sensorFitSpreadIn);
+    s.sensorGateIn = numIn(raw && raw.sensorGateIn, 0.1, 36, SENSOR_DEFAULTS.sensorGateIn);
+    s.sensorFitMinDays = numIn(raw && raw.sensorFitMinDays, 0, 14, SENSOR_DEFAULTS.sensorFitMinDays);
     return s;
+}
+
+// ---------------------------------------------------------------- the level sensor's daily levels
+
+// One day from njsPC's source.level.daily: the scheduled reading against the mark (level), corrected to the reference pump and valve state
+// when known (refLevel), in `units`, from n readings spread over spreadMm.
+export interface SensorLevel { t: number; date?: string; level: number; refLevel?: number; units?: string; n?: number; spreadMm?: number; sig?: string; }
+// The sensor's daily levels as 'level' entries: the corrected level when there is one, in inches; none on a day that has a level reading of
+// your own (yours wins), none ahead of now, none outside +/-36 inches. `day` gives a moment's local date.
+export function sensorLevelEvents(sensor: SensorLevel[], own: WaterEvent[], s: WaterSettings, now: number, day: (t: number) => string): WaterEvent[] {
+    if (s.useSensorLevels === false || !Array.isArray(sensor)) return [];
+    const ownDays = new Set(own.filter(e => e && e.kind === 'level').map(e => day(e.t)));
+    const fitSpread = typeof s.sensorFitSpreadIn === 'number' ? s.sensorFitSpreadIn : SENSOR_DEFAULTS.sensorFitSpreadIn;
+    const out: WaterEvent[] = [];
+    for (const x of sensor) {
+        if (!x || !isFinite(x.t) || x.t > now + WATER_FUTURE_MS || ownDays.has(day(x.t))) continue;
+        const per = x.units === 'mm' ? 1 / 25.4 : 1;
+        const v = typeof x.refLevel === 'number' && isFinite(x.refLevel) ? x.refLevel : x.level;
+        if (typeof v !== 'number' || !isFinite(v) || Math.abs(v * per) > 36) continue;
+        const e: WaterEvent = { id: `sensor-${x.t}`, t: x.t, kind: 'level', level: Math.round(v * per * 100) / 100, source: 'sensor' };
+        if (typeof x.n === 'number') e.n = x.n;
+        if (typeof x.spreadMm === 'number' && isFinite(x.spreadMm)) { e.spreadIn = Math.round(x.spreadMm / 25.4 * 100) / 100; if (e.spreadIn > fitSpread) e.noFit = true; }
+        if (typeof x.sig === 'string') e.sig = x.sig;
+        out.push(e);
+    }
+    return out.sort((a, b) => a.t - b.t);
+}
+// The water log with the sensor's levels checked against the balance: a sensor level further than max(sensorGateIn, 3 x its spread) from the
+// level the balance had reached just before it is dropped (a misread echo, a splash). Run once with the entered settings, before the fit, so a
+// level's fate depends only on what came before it. Until a first level reading anchors the balance to the mark, a sensor level is taken as is.
+export function gateSensorLevels(rows: WaterHour[], depth: number, s: WaterSettings, events: WaterEvent[], opts: { waterTempAt?: (t: number) => number | undefined; spillInches?: number } = {}):
+    { events: WaterEvent[]; dropped: { t: number; level: number; predicted: number }[] } {
+    const dropped: { t: number; level: number; predicted: number }[] = [];
+    if (!events.some(e => e && e.source === 'sensor') || !(depth > 0)) return { events: events, dropped: dropped };
+    const gate = typeof s.sensorGateIn === 'number' ? s.sensorGateIn : SENSOR_DEFAULTS.sensorGateIn;
+    const out = new Set<WaterEvent>();
+    waterBalance(rows, depth, s, events, Object.assign({}, opts, {
+        acceptLevel: (e: WaterEvent, predicted: number, anchored: boolean) => {
+            if (e.source !== 'sensor' || !anchored) return true;
+            if (Math.abs((e.level as number) - predicted) <= Math.max(gate, 3 * (e.spreadIn || 0))) return true;
+            out.add(e); dropped.push({ t: e.t, level: e.level as number, predicted: Math.round(predicted * 100) / 100 });
+            return false;
+        }
+    }));
+    return { events: out.size ? events.filter(e => !out.has(e)) : events, dropped: dropped };
 }
 
 // The pool's mean depth in inches from its gallons and surface area (ft2).
@@ -73,6 +135,7 @@ export interface WaterBalance {
     level: Float64Array;           // inches above (+) or below (-) at each row's end: against the level at the first row until the first level
                                    // reading, then against the reading's mark (reset to each reading as it passes)
     anchoredAt?: number;           // the last level reading the level was reset to (undefined: none, the level is against the first row)
+    anchoredBy?: 'reading' | 'sensor';   // whether that was a level reading of yours or the level sensor's daily level
     logConc: Float64Array;         // the log of the concentration factor from the first row's start to each row's end (cumulative)
     evap: Float64Array;            // inches evaporated in the row
     rain: Float64Array;            // inches of rain that reached the pool in the row (the gauge's times rainFactor and a storm's runoff)
@@ -85,7 +148,9 @@ export interface WaterBalance {
 // is used. A level reading in `events` resets the level to the reading (against the mark you chose), so the level does not drift over the months
 // from unlogged water and rain-factor changes; it changes no concentration. The mark counts as the normal level, the one the deck distance
 // (spillInches) is measured from.
-export function waterBalance(rows: WaterHour[], depth: number, s: WaterSettings, events: WaterEvent[] = [], opts: { rainMult?: (i: number) => number; waterTempAt?: (t: number) => number | undefined; spillInches?: number; startLevel?: number } = {}): WaterBalance {
+// `acceptLevel`, when given, is asked before each level reading resets the level (with the level reached and whether a reading already anchored
+// it); a reading it refuses is skipped (see gateSensorLevels).
+export function waterBalance(rows: WaterHour[], depth: number, s: WaterSettings, events: WaterEvent[] = [], opts: { rainMult?: (i: number) => number; waterTempAt?: (t: number) => number | undefined; spillInches?: number; startLevel?: number; acceptLevel?: (e: WaterEvent, predicted: number, anchored: boolean) => boolean } = {}): WaterBalance {
     const n = rows.length;
     const out: WaterBalance = { depth: depth, t: rows.map(r => r.t), level: new Float64Array(n), logConc: new Float64Array(n), evap: new Float64Array(n), rain: new Float64Array(n), spilled: new Float64Array(n), events: [] };
     if (!(depth > 0)) return out;
@@ -113,7 +178,10 @@ export function waterBalance(rows: WaterHour[], depth: number, s: WaterSettings,
         // the water log in this hour
         while (ei < evs.length && evs[ei].t <= r.t) {
             const x = evs[ei++];
-            if (x.kind === 'level') { level = x.level as number; out.anchoredAt = x.t; continue; }
+            if (x.kind === 'level') {
+                if (opts.acceptLevel && !opts.acceptLevel(x, level, typeof out.anchoredAt === 'number')) continue;
+                level = x.level as number; out.anchoredAt = x.t; out.anchoredBy = x.source === 'sensor' ? 'sensor' : 'reading'; continue;
+            }
             if (x.kind === 'add') { const a = vol(); lc += Math.log(a / (a + (x.inches as number))); level += x.inches as number; }
             else level -= x.inches as number;
             out.events.push(x);
@@ -174,7 +242,15 @@ export function fitWaterFromLevels(cal: WaterCalibration, events: WaterEvent[], 
     const idx = (t: number) => { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (cal.t[m] <= t) lo = m + 1; else hi = m; } return lo - 1; };
     const sum = (a: Float64Array, t1: number, t2: number) => { const i = idx(t1), j = idx(t2); return (j >= 0 ? a[j] : 0) - (i >= 0 ? a[i] : 0); };
     const known = events.filter(e => e && e.t <= asOf);
-    const levels = known.filter(e => e.kind === 'level' && typeof e.level === 'number' && isFinite(e.level)).sort((a, b) => a.t - b.t);
+    // A sensor level too spread to trust is not fitted from; one only a day after another sensor level is skipped until the stretch is
+    // sensorFitMinDays long (a day's evaporation is close to the sensor's noise). Thinned from the oldest, so a newer level never changes an older pick.
+    const minGap = (typeof entered.sensorFitMinDays === 'number' ? entered.sensorFitMinDays : SENSOR_DEFAULTS.sensorFitMinDays) * DAY_MS;
+    const levels: WaterEvent[] = [];
+    for (const e of known.filter(e => e.kind === 'level' && typeof e.level === 'number' && isFinite(e.level) && !e.noFit).sort((a, b) => a.t - b.t)) {
+        const prev = levels[levels.length - 1];
+        if (e.source === 'sensor' && prev && prev.source === 'sensor' && e.t - prev.t < minGap) continue;
+        levels.push(e);
+    }
     const first = cal.t[0] - HOUR_MS, last = cal.t[n - 1];
     for (let i = 1; i < levels.length; i++) {
         const a = levels[i - 1], b = levels[i];
