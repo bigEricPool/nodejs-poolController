@@ -110,7 +110,9 @@ class SaltHistory {
     // there is none, when the last 24 hours have too few samples, or when salt has since been brought back up.
     // Salt you logged adding is counted: an earlier day's level is raised by what was added after it (so a rain-diluted pool that was topped up is
     // still seen as lower than it should be), and nothing is reported while salt added in the last 24 hours is still dissolving.
-    public recentDrop(now: number = Date.now(), additions: SaltAddition[] = []): SaltDrop | undefined {
+    // `sinceMs` (optional) only lets days from that time on be the earlier level (a day counts when its middle is at or after it). The storm response
+    // passes the time of the last FC reading: dilution before that reading is already in it, so only a fall since then is FC the projection has not seen.
+    public recentDrop(now: number = Date.now(), additions: SaltAddition[] = [], sinceMs?: number): SaltDrop | undefined {
         if (!this.loaded) this.load();
         if (additions.some(a => a.ts > now - DAY_MS && a.ts <= now)) return undefined;
         const latestSamples = this.samples.filter(s => s.t > now - DAY_MS && s.t <= now).map(s => s.v);
@@ -119,6 +121,7 @@ class SaltHistory {
         let best: { expected: number; level: number; added: number; at: number } | undefined;
         for (let i = 1; i <= SALT_DROP_LOOKBACK_DAYS; i++) {
             const end = now - i * DAY_MS, start = end - DAY_MS;
+            if (typeof sinceMs === 'number' && end - DAY_MS / 2 < sinceMs) continue;
             const xs = this.samples.filter(s => s.t > start && s.t <= end).map(s => s.v);
             if (xs.length < MIN_SAMPLES_PER_DAY) continue;
             const level = median(xs);
