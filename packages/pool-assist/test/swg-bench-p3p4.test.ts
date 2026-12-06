@@ -51,6 +51,39 @@ describe('the job queue', () => {
         expect(b.queue).toEqual({ running: undefined, waiting: [] });
         expect(typeof b.boardAt).toBe('string');
     });
+    // 2026-12-06: worked out on the request, the water report held njsPC 1.3 to 1.5 s on the Pi
+    it('the water report is worked out by the queue and kept for the hour; a new hour answers with the last one while the queue works', async () => {
+        testHost();
+        const a = await autoSwgBench.waterReportCached(14);
+        const b = await autoSwgBench.waterReportCached(14);
+        expect(b).toBe(a);
+        expect(autoSwgBench.runStatus().queue).toEqual({ running: undefined, waiting: [] });
+        const real = Date.now;
+        const later = real() + 2 * HOUR_MS;
+        Date.now = () => later;
+        try {
+            const c = await autoSwgBench.waterReportCached(14);
+            expect(c.stale).toBe(true);
+            expect(typeof c.reportAt).toBe('string');
+            await new Promise(r => setTimeout(r, 50));
+            const d = await autoSwgBench.waterReportCached(14);
+            expect(d.stale).toBeUndefined();
+            expect(d).not.toBe(a);
+        }
+        finally { Date.now = real; }
+    });
+    it('after a change to the water log the request waits for the new report', async () => {
+        testHost();
+        const a = await autoSwgBench.waterReportCached(14);
+        const e = autoSwgBench.addWater({ t: Date.now() - HOUR_MS, kind: 'level', level: 0.5 });
+        try {
+            const b = await autoSwgBench.waterReportCached(14);
+            expect(b).not.toBe(a);
+            expect(b.stale).toBeUndefined();
+            expect(b.log.some((x: any) => x.kind === 'level' && x.level === 0.5)).toBe(true);
+        }
+        finally { autoSwgBench.removeWater(e.id); }
+    });
 });
 
 // Rows with a salt reading every hour: `level(t)`.
