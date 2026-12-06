@@ -25,8 +25,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //   swgBench:phBand         the levels acid is recommended and needed at                    band                       view pH
 //   swgBench:csiBand        TFP's CSI target for SWG pools, -0.3 to 0.0                     band                       view CSI
 //   swgBench:acidAdvice     each run that advised acid, with its dose                       markers                    view pH
-//   swgBench:fc:<variant>   each check's FC projection by a variant that uses the weather   line, future, seg = run    view FC
-//                           (from the last reading, then 3 days ahead on the saved forecast), beside SWG Assist's Projected FC
+//   swgBench:fc:<variant>   the FC projections by a variant that uses the weather, one line line, future, seg = test   view FC
+//                           per test: each check's run up to the next one, the newest 3 days ahead (stitchFcRuns), beside SWG Assist's Projected FC
 // The registry is on the branches with the History panel; the host registers the source there (HostApi history.register) and does nothing where
 // there is no registry.
 
@@ -77,6 +77,27 @@ export function fcRunPoints(runs: any[], from: number, to: number): BenchHistory
     return out;
 }
 
+// The logged FC projection runs as one line per test: each run drawn from its own check to the next run (or to the next test, where a new test
+// starts a new run), the newest run on to its end. A run that starts from a new test starts at that test, and its line (seg = the test's time)
+// carries on through the runs that follow from the same test. 2026-12-06: every run drawn whole piled up into stacks of lines (two checks a day,
+// each from the last test and 3 days ahead, ten days of them across a trip).
+export function stitchFcRuns(runs: any[], from: number, to: number): BenchHistoryPoint[] {
+    const rs = (runs || []).filter(r => r && Array.isArray(r.points) && r.points.length && typeof r.run === 'number').slice().sort((a, b) => a.run - b.run);
+    const out: BenchHistoryPoint[] = [];
+    const fromOf = (r: any) => typeof r.from === 'number' ? r.from : (Array.isArray(r.points[0]) ? r.points[0][0] : r.run);
+    for (let i = 0; i < rs.length; i++) {
+        const r = rs[i], f = fromOf(r), prev = i > 0 ? rs[i - 1] : undefined, next = i + 1 < rs.length ? rs[i + 1] : undefined;
+        const newTest = !prev || fromOf(prev) !== f;
+        const lo = newTest ? -Infinity : r.run;
+        const hi = !next ? Infinity : (fromOf(next) !== f ? Math.min(next.run, fromOf(next)) : next.run);
+        for (const p of r.points) {
+            if (!Array.isArray(p) || typeof p[1] !== 'number' || p[0] < lo || p[0] >= hi || p[0] < from || p[0] > to) continue;
+            out.push({ t: p[0], v: p[1], seg: f });
+        }
+    }
+    return out;
+}
+
 // The History line of a model's logged FC projections: its letter and short name ('Bench FC d: sun x FC/CYA 30d'); liveDays is SWG Assist's window.
 export function fcLineName(v: any, liveDays?: number): string { return `Bench FC ${v.tag ? v.tag + ': ' : ''}${shortNameOf(v, liveDays)}`; }
 export const benchHistorySource = {
@@ -108,7 +129,7 @@ export const benchHistorySource = {
         if (want('csiBand')) out.csiBand = [{ t: from, lo: TFP_SWG_CSI.lo, hi: TFP_SWG_CSI.hi }, { t: to, lo: TFP_SWG_CSI.lo, hi: TFP_SWG_CSI.hi }];
         for (const k of kinds) {
             if (k.indexOf('fc:') !== 0) continue;
-            out[k] = fcRunPoints(bench().fcRuns(k.slice(3), from, to), from, to);
+            out[k] = stitchFcRuns(bench().fcRuns(k.slice(3), from, to), from, to);
         }
         if (want('cyaPath')) {
             const now = Date.now();
