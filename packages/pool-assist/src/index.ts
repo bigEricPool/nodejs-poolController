@@ -100,7 +100,7 @@ export async function start(api: HostApi): Promise<void> {
     st.post('/water', (req: any, res: any, next: any) => {
         try {
             const e = autoSwgBench.addWater(req.body);
-            if (!e) return res.status(400).send({ error: 'Give t, kind (add or remove) and inches (above 0, at most 60).' });
+            if (!e) return res.status(400).send({ error: 'Give t (not in the future), and kind add or remove with inches (above 0, at most 60), or kind level with level (inches against your mark, at most 36 either way).' });
             return res.status(200).send(e);
         } catch (err) { next(err); }
     });

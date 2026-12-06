@@ -84,6 +84,35 @@ describe('the job queue', () => {
         }
         finally { autoSwgBench.removeWater(e.id); }
     });
+    // 2026-12-06: the top of the skimmer opening is at +2.75 in against the mark; above it the skimmer stops skimming
+    it('the water report warns when the level is above the top of the skimmer', () => {
+        const h = testHost();
+        h.config.autoSwg = () => ({ gallons: 12000, swgLbsPerDay: 0, shareCode: false });
+        autoSwgBench.putSettings({ water: { skimmerTopIn: 2.75, evapScale: 0 } });
+        expect(autoSwgBench.getSettings().water.skimmerTopIn).toBe(2.75);
+        const hi = autoSwgBench.addWater({ t: Date.now() - 3 * HOUR_MS, kind: 'level', level: 3 });
+        const a = autoSwgBench.waterReport(14);
+        expect(a.levelFrom).toBe('mark');
+        expect(a.skimmerTopIn).toBe(2.75);
+        expect(a.overSkimmer).toBe(true);
+        autoSwgBench.removeWater(hi.id);
+        const lo = autoSwgBench.addWater({ t: Date.now() - 3 * HOUR_MS, kind: 'level', level: 2 });
+        const b = autoSwgBench.waterReport(14);
+        expect(b.overSkimmer).toBe(false);
+        autoSwgBench.removeWater(lo.id);
+        // before any level reading the level is not against the mark: no skimmer warning either way
+        expect(autoSwgBench.waterReport(14).overSkimmer).toBeUndefined();
+        autoSwgBench.putSettings({ water: { skimmerTopIn: null, evapScale: 1 } });
+    });
+    // 2026-12-06: a level reading went in for 10 PM at 10:45 AM, and the bench ignored it until then
+    it('the water log refuses an entry ahead of now, beyond a few minutes of clock difference', () => {
+        testHost();
+        expect(autoSwgBench.addWater({ t: Date.now() + 11 * HOUR_MS, kind: 'level', level: 2 })).toBeUndefined();
+        expect(autoSwgBench.addWater({ t: Date.now() + HOUR_MS, kind: 'add', inches: 1 })).toBeUndefined();
+        const ok = autoSwgBench.addWater({ t: Date.now() + 2 * 60000, kind: 'level', level: 2 });
+        expect(ok && ok.level).toBe(2);
+        autoSwgBench.removeWater(ok.id);
+    });
 });
 
 // Rows with a salt reading every hour: `level(t)`.

@@ -1384,6 +1384,9 @@ class AutoSwgBench {
         const fs_ = forecastSource(), snap = fs_ ? fs_.at(now) || fs_.latest() : undefined;
         const ahead: { t: string; level: number; rain: number; evap: number }[] = [];
         let spillAt: string | undefined, maxLevel = levelNow;
+        // the top of the skimmer opening against the mark (water settings): only once the level is against the mark (a level reading)
+        const skimTop = typeof bal.anchoredAt === 'number' && typeof ws.skimmerTopIn === 'number' ? ws.skimmerTopIn : undefined;
+        let skimAt: string | undefined;
         if (snap && w) {
             const fc = forecastFor(snap, undefined, w.depth, waterTempBefore(inp.rows, now), ws.evapScale, ws.rainFactor);
             const rf = typeof ws.rainFactor === 'number' ? ws.rainFactor : 1;
@@ -1396,6 +1399,7 @@ class AutoSwgBench {
                 const e = h && typeof h.dil === 'number' && h.dil > 0 ? Math.max(0, w.depth + rr - w.depth / h.dil) : 0;
                 level += rr - e; rain += rr; evap += e;
                 if (typeof w.spillInches === 'number' && level > w.spillInches) { if (!spillAt) spillAt = iso(t); level = w.spillInches; }
+                if (typeof skimTop === 'number' && level > skimTop && !skimAt) skimAt = iso(t);
                 maxLevel = Math.max(maxLevel, level);
                 if (t % (6 * HOUR_MS) === 0) ahead.push({ t: iso(t), level: round(level), rain: round(rain), evap: round(evap) });
             }
@@ -1408,7 +1412,11 @@ class AutoSwgBench {
                 : 'inches against the level at the start of the rows (log a level reading to measure against your mark); logged water removed lowers it, unlogged removal leaves it high',
             factor: { days7: round(balanceFactor(bal, now - 7 * DAY_MS, now), 4), days30: round(balanceFactor(bal, now - 30 * DAY_MS, now), 4) },
             days: Array.from(byDay.entries()).map(([day, x]) => ({ date: day, rain: round(x.rain), rainIn: round(x.rainIn), evap: round(x.evap), spilled: round(x.spilled) })),
-            level: samples, ahead: ahead, aheadMax: round(maxLevel), spillAhead: spillAt, forecastAt: snap ? iso(snap.t) : undefined
+            level: samples, ahead: ahead, aheadMax: round(maxLevel), spillAhead: spillAt, forecastAt: snap ? iso(snap.t) : undefined,
+            // the skimmer: the water above the top of its opening now, or from when in the forecast (it stops skimming; take some water out)
+            skimmerTopIn: typeof skimTop === 'number' ? skimTop : undefined,
+            overSkimmer: typeof skimTop === 'number' ? levelNow > skimTop : undefined,
+            skimmerAhead: typeof skimTop === 'number' && !(levelNow > skimTop) ? skimAt : undefined
         });
     }
     // The water log changed: the hourly rows stay (they do not read the log), the water report and the scoreboard are worked out again.
