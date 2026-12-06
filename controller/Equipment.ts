@@ -55,6 +55,7 @@ interface IPoolSystem {
     pumps: PumpCollection;
     chlorinators: ChlorinatorCollection;
     filters: FilterCollection;
+    modbusSensors: ModbusSensorCollection;
     valves: ValveCollection;
     heaters: HeaterCollection;
     covers: CoverCollection;
@@ -189,6 +190,7 @@ export class PoolSystem implements IPoolSystem {
         EqItemCollection.removeNullIds(cfg.chemControllers);
         EqItemCollection.removeNullIds(cfg.chemDosers);
         EqItemCollection.removeNullIds(cfg.filters);
+        EqItemCollection.removeNullIds(cfg.modbusSensors);
         if (typeof cfg.pumps !== 'undefined') {
             for (let i = 0; i < cfg.pumps.length; i++) {
                 EqItemCollection.removeNullIds(cfg.pumps[i].circuits);
@@ -218,6 +220,7 @@ export class PoolSystem implements IPoolSystem {
         this.chemControllers = new ChemControllerCollection(this.data, 'chemControllers');
         this.chemDosers = new ChemDoserCollection(this.data, 'chemDosers');
         this.filters = new FilterCollection(this.data, 'filters');
+        this.modbusSensors = new ModbusSensorCollection(this.data, 'modbusSensors');
         this.board = BoardFactory.fromControllerType(this.controllerType, this);
         this.anslq25Board = MockBoardFactory.fromControllerType(this.data.anslq25.controllerType, this);
         this.virtualEquipment = virtualEquipmentManager;
@@ -445,6 +448,7 @@ export class PoolSystem implements IPoolSystem {
     public chemControllers: ChemControllerCollection;
     public chemDosers: ChemDoserCollection;
     public filters: FilterCollection;
+    public modbusSensors: ModbusSensorCollection;
     public screenlogic: ScreenLogicComms;
     public appVersion: string;
     public get dirty(): boolean { return this._isDirty; }
@@ -2754,6 +2758,96 @@ export class Filter extends EqItem {
     public set connectionId(val: string) { this.setDataVal('connectionId', val); }
     public get deviceBinding(): string { return this.data.deviceBinding; }
     public set deviceBinding(val: string) { this.setDataVal('deviceBinding', val); }
+}
+// Modbus RTU sensors njsPC polls itself (controller/modbusSensors): what each one is, where it is wired and how it is read. Their readings
+// are in state.modbusSensors and their history in data/modbusSensors.
+export class ModbusSensorCollection extends EqItemCollection<ModbusSensor> {
+    constructor(data: any, name?: string) { super(data, name || "modbusSensors"); }
+    public createItem(data: any): ModbusSensor { return new ModbusSensor(data); }
+    // True when an active sensor with this address is polled on this port (the Modbus sensor header test uses it).
+    public isPolled(portId: number, address: number): boolean {
+        for (let i = 0; i < this.length; i++) {
+            const s = this.getItemByIndex(i);
+            if (s.isActive && !s.simulate && (s.portId || 0) === (portId || 0) && s.address === address) return true;
+        }
+        return false;
+    }
+}
+export class ModbusSensor extends EqItem {
+    public dataName = 'modbusSensorConfig';
+    public initData() {
+        if (typeof this.data.isActive === 'undefined') this.data.isActive = true;
+        if (typeof this.data.type === 'undefined') this.data.type = 'uv';
+        if (typeof this.data.portId === 'undefined') this.data.portId = 0;
+        if (typeof this.data.retries === 'undefined') this.data.retries = 1;
+        if (typeof this.data.faultAfter === 'undefined') this.data.faultAfter = 3;
+        if (typeof this.data.keepDays === 'undefined') this.data.keepDays = 90;
+        if (typeof this.data.simulate === 'undefined') this.data.simulate = false;
+        if (this.data.type === 'uv') {
+            if (typeof this.data.avgMinutes === 'undefined') this.data.avgMinutes = 20;
+        }
+        if (this.data.type === 'level') {
+            if (typeof this.data.register === 'undefined') this.data.register = 'filtered';
+            if (typeof this.data.units === 'undefined') this.data.units = 'in';
+            if (typeof this.data.settleMinutes === 'undefined') this.data.settleMinutes = 10;
+            if (typeof this.data.tempEvery === 'undefined') this.data.tempEvery = 10;
+            if (typeof this.data.transitionMinutes === 'undefined') this.data.transitionMinutes = 15;
+            if (typeof this.data.offsetDays === 'undefined') this.data.offsetDays = 30;
+            if (typeof this.data.tagCircuits === 'undefined') this.data.tagCircuits = [];
+            if (typeof this.data.schedule === 'undefined') this.data.schedule = { times: [], samples: 10, sampleSeconds: 6, maxWaitMinutes: 60 };
+        }
+    }
+    public get id(): number { return this.data.id; }
+    public set id(val: number) { this.setDataVal('id', val); }
+    public get name(): string { return this.data.name; }
+    public set name(val: string) { this.setDataVal('name', val); }
+    public get type(): string { return this.data.type; }
+    public set type(val: string) { this.setDataVal('type', val); }
+    public get isActive(): boolean { return utils.makeBool(this.data.isActive); }
+    public set isActive(val: boolean) { this.setDataVal('isActive', val); }
+    public get portId(): number { return this.data.portId; }
+    public set portId(val: number) { this.setDataVal('portId', val); }
+    public get address(): number { return this.data.address; }
+    public set address(val: number) { this.setDataVal('address', val); }
+    public get pollSeconds(): number { return this.data.pollSeconds; }
+    public set pollSeconds(val: number) { this.setDataVal('pollSeconds', val); }
+    public get timeoutMs(): number { return this.data.timeoutMs; }
+    public set timeoutMs(val: number) { this.setDataVal('timeoutMs', val); }
+    public get retries(): number { return this.data.retries; }
+    public set retries(val: number) { this.setDataVal('retries', val); }
+    public get faultAfter(): number { return this.data.faultAfter; }
+    public set faultAfter(val: number) { this.setDataVal('faultAfter', val); }
+    public get keepDays(): number { return this.data.keepDays; }
+    public set keepDays(val: number) { this.setDataVal('keepDays', val); }
+    public get simulate(): boolean { return utils.makeBool(this.data.simulate); }
+    public set simulate(val: boolean) { this.setDataVal('simulate', val); }
+    // UV
+    public get avgMinutes(): number { return this.data.avgMinutes; }
+    public set avgMinutes(val: number) { this.setDataVal('avgMinutes', val); }
+    // Level
+    public get register(): string { return this.data.register; }
+    public set register(val: string) { this.setDataVal('register', val); }
+    public get zeroDistanceMm(): number { return this.data.zeroDistanceMm; }
+    public set zeroDistanceMm(val: number) { this.setDataVal('zeroDistanceMm', val); }
+    public get units(): string { return this.data.units; }
+    public set units(val: string) { this.setDataVal('units', val); }
+    public get settleMinutes(): number { return this.data.settleMinutes; }
+    public set settleMinutes(val: number) { this.setDataVal('settleMinutes', val); }
+    public get tempEvery(): number { return this.data.tempEvery; }
+    public set tempEvery(val: number) { this.setDataVal('tempEvery', val); }
+    public get transitionMinutes(): number { return this.data.transitionMinutes; }
+    public set transitionMinutes(val: number) { this.setDataVal('transitionMinutes', val); }
+    public get offsetDays(): number { return this.data.offsetDays; }
+    public set offsetDays(val: number) { this.setDataVal('offsetDays', val); }
+    public get refSignature(): string { return this.data.refSignature; }
+    public set refSignature(val: string) { this.setDataVal('refSignature', val); }
+    // The circuits (besides pumps and valves) whose on/off state is part of a level reading's equipment signature.
+    public get tagCircuits(): number[] { return Array.isArray(this.data.tagCircuits) ? this.data.tagCircuits : []; }
+    public set tagCircuits(val: number[]) { this.setDataVal('tagCircuits', Array.isArray(val) ? val.map(v => parseInt(v as any, 10)).filter(v => !isNaN(v)) : []); }
+    // The scheduled level readings: an object accessor (times are local 'HH:MM'; samples settled readings sampleSeconds apart, waiting up to
+    // maxWaitMinutes for the equipment to settle).
+    public get schedule(): { times: string[], samples: number, sampleSeconds: number, maxWaitMinutes: number } { return this.data.schedule; }
+    public set schedule(val: { times: string[], samples: number, sampleSeconds: number, maxWaitMinutes: number }) { this.setDataVal('schedule', val); }
 }
 export class ChemicalProbe extends ChildEqItem {
     public initData() {

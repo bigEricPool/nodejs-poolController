@@ -28,6 +28,7 @@ import { state } from "./controller/State";
 import { webApp, REMInterfaceServer } from "./web/Server";
 import * as readline from 'readline';
 import { sl } from './controller/comms/ScreenLogic'
+import { modbusSensors } from './controller/modbusSensors/ModbusSensors';
 
 export async function initAsync() {
     try {
@@ -38,6 +39,7 @@ export async function initAsync() {
         await webApp.init();
         await conn.initAsync();
         await sys.start();
+        await modbusSensors.initAsync();
         await webApp.initAutoBackup();
         await sl.openAsync();
     } catch (err) { console.log(`Error Initializing nodejs-PoolController ${err.message}`);  }
@@ -85,6 +87,7 @@ async function stopProcessesAsync(): Promise<void> {
     try {
         console.log('Shutting down open processes');
         await webApp.stopAutoBackup();
+        await modbusSensors.stopAsync();
         await sys.stopAsync();
         await state.stopAsync();
         await conn.stopAsync();

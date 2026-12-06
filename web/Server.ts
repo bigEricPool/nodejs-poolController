@@ -42,6 +42,7 @@ import { RuleInterfaceBindings } from "./interfaces/ruleInterface";
 import { ConfigRoute } from "./services/config/Config";
 import { ConfigSocket } from "./services/config/ConfigSocket";
 import { StateRoute } from "./services/state/State";
+import { ModbusSensorRoute } from "../controller/modbusSensors/ModbusSensorRoutes";
 import { StateSocket } from "./services/state/StateSocket";
 import { UtilitiesRoute } from "./services/utilities/Utilities";
 import express = require('express');
@@ -786,6 +787,7 @@ export class HttpServer extends ProtoServer {
 
                 ConfigRoute.initRoutes(this.app);
                 StateRoute.initRoutes(this.app);
+                ModbusSensorRoute.initRoutes(this.app);
                 UtilitiesRoute.initRoutes(this.app);
 
                 // The socket initialization needs to occur before we start listening.  If we don't then
@@ -877,6 +879,7 @@ export class HttpsServer extends HttpServer {
 
             ConfigRoute.initRoutes(this.app);
             StateRoute.initRoutes(this.app);
+            ModbusSensorRoute.initRoutes(this.app);
             UtilitiesRoute.initRoutes(this.app);
 
             // The socket initialization needs to occur before we start listening.  If we don't then
