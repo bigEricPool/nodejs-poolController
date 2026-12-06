@@ -47,6 +47,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // Today's observations are asked for once an hour; past days are asked for one per request, newest first, sharing the limit on requests in
 // one run with the hourly backfill (which goes first), and asked again until they are settled. Errors here are kept apart (fineError), so a
 // key that cannot read them leaves the hourly record working.
+//
+// Pool sensors: when njsPC polls a UV or level sensor at the pool (controller/modbusSensors), their hourly records are added to each hour
+// the same way (poolUv, poolUvMax, poolUvDose, poolLevel, poolLevelRef), the day gets the UV dose, and the summary carries their latest
+// readings with fault flags. They are kept in the sensors' own files, not here.
 
 import * as fs from 'fs';
 import * as https from 'https';
@@ -81,6 +85,17 @@ export interface WeatherHour {
     qc?: number;
     // From the five-minute observations when there are any for the hour (see FineHour): added when the hours are read, not stored here.
     solarRadMean?: number; uvMean?: number; clearnessMean?: number; fineN?: number;
+    // From the pool's own sensors (see PoolSensorSource), added the same way: the UV sensor at the pool (240-395 nm, W/m2: the hour's mean and
+    // highest, and the dose in Wh/m2) and the water level against the user's mark (the hour's median of settled readings, and that median
+    // corrected to the reference pump and valve state when its offset is known), in poolLevelUnits.
+    poolUv?: number; poolUvMax?: number; poolUvDose?: number; poolUvN?: number;
+    poolLevel?: number; poolLevelRef?: number; poolLevelUnits?: string;
+}
+// The pool's own sensors (njsPC's Modbus sensors), given to the weather log at start so it needs no import of them.
+export interface PoolSensorSource {
+    uvHours(from: number, to: number): { t: number; n: number; mean: number; max: number; whm2: number }[];
+    levelHours(from: number, to: number): { t: number; level: number; refLevel?: number; units: string }[];
+    current(): { uv?: any; level?: any };
 }
 export interface WeatherDay {
     date: string; hours: number;
@@ -93,6 +108,8 @@ export interface WeatherDay {
     // The day's sunlight energy (kWh/m2) from the five-minute means, and how many of its hours had five-minute observations; a day with
     // fewer than 24 such hours (a gap, or today) gives less than the whole day's energy.
     solarEnergy?: number; fineHours?: number;
+    // The pool UV sensor's dose for the day (Wh/m2, the sum of its hours) and highest hourly reading; poolUvHours is how many hours it read.
+    poolUvDose?: number; poolUvHigh?: number; poolUvHours?: number;
     qcFailed: number;
 }
 export interface WeatherStatus {
@@ -118,6 +135,7 @@ export interface WeatherSummary {
     enabled: boolean; configured: boolean; stationId: string; units: string; stationUrl?: string; lastError?: string;
     current?: WeatherCurrent; today?: WeatherDay; yesterday?: WeatherDay;
     precip7Days?: number;       // rain over the last seven local days, today included
+    pool?: { uv?: any; level?: any };   // the pool sensors' latest readings (state.modbusSensors), with their fault flags
 }
 interface StatusFile { checked: string[]; lastRunAt?: string; lastSuccessAt?: string; lastError?: string; lat?: number; lon?: number; clearnessMargin?: number; fineChecked?: string[]; fineError?: string; }
 const CURRENT_CACHE_MS = 10 * 60 * 1000;    // the latest report is asked for at most this often, and only while something is showing it
@@ -306,6 +324,8 @@ export function summarizeDays(hours: WeatherHour[]): WeatherDay[] {
         };
         const means = vals(hs, 'solarRadMean');
         if (means.length) { day.solarEnergy = round(means.reduce((a, b) => a + b, 0) / 1000, 2); day.fineHours = means.length; }
+        const doses = vals(hs, 'poolUvDose');
+        if (doses.length) { day.poolUvDose = round(doses.reduce((a, b) => a + b, 0), 1); day.poolUvHigh = max(vals(hs, 'poolUvMax')); day.poolUvHours = doses.length; }
         for (const k of Object.keys(day)) if (typeof day[k] === 'undefined') delete day[k];
         out.push(day);
     }
@@ -342,6 +362,28 @@ export class WeatherHistory {
     private running: boolean = false;
     // The request is a seam so the history can be exercised without the network.
     constructor(private get: (url: string) => Promise<{ status: number; data: any }> = httpGetJson, private baseDir?: string) { }
+    private poolSensors: PoolSensorSource | undefined;
+    public setPoolSensors(src: PoolSensorSource | undefined) { this.poolSensors = src; }
+    // Adds the pool sensors' hours to the station's hours (on copies). A station hour is stamped at its end, a sensor hour at its start.
+    private addPoolSensors(hours: WeatherHour[], from: number, to: number): WeatherHour[] {
+        if (!this.poolSensors || !hours.length) return hours;
+        const HOUR = 3600000, start = (t: number) => Math.floor((t - 1) / HOUR) * HOUR;
+        let uv: Map<number, any>, lv: Map<number, any>;
+        try {
+            uv = new Map(this.poolSensors.uvHours(from - HOUR, to).map(u => [u.t, u] as [number, any]));
+            lv = new Map(this.poolSensors.levelHours(from - HOUR, to).map(l => [l.t, l] as [number, any]));
+        } catch (err) { logger.verbose(`Weather: could not read the pool sensors: ${err.message}`); return hours; }
+        if (!uv.size && !lv.size) return hours;
+        return hours.map(h => {
+            // Hours are on whole UTC hours except where a time zone is offset by a part hour; those hours get no sensor values.
+            const k = start(h.t), u = uv.get(k), l = lv.get(k);
+            if (!u && !l) return h;
+            const c: WeatherHour = Object.assign({}, h);
+            if (u) { c.poolUv = u.mean; c.poolUvMax = u.max; c.poolUvDose = u.whm2; c.poolUvN = u.n; }
+            if (l) { c.poolLevel = l.level; if (typeof l.refLevel === 'number') c.poolLevelRef = l.refLevel; c.poolLevelUnits = l.units; }
+            return c;
+        });
+    }
 
     private dir(s: WeatherSettings): string { return path.join(this.baseDir || path.join(process.cwd(), 'data', 'weather'), `${s.stationId}_${s.units}`); }
     private load(s: WeatherSettings) {
@@ -596,7 +638,7 @@ export class WeatherHistory {
                 out.push(c);
             }
         }
-        return out.sort((a, b) => a.t - b.t);
+        return this.addPoolSensors(out.sort((a, b) => a.t - b.t), from, to);
     }
     public daily(cfg: any, from: number, to: number = Date.now()): WeatherDay[] {
         // Whole local days: every hour of a day that has any hour in the range.
@@ -626,6 +668,10 @@ export class WeatherHistory {
     public async summary(cfg: any, now: number = Date.now()): Promise<WeatherSummary> {
         const s = normalizeWeatherSettings(cfg);
         const out: WeatherSummary = { enabled: s.enabled, configured: !!(s.stationId && s.apiKey), stationId: s.stationId, units: s.units };
+        if (this.poolSensors) {
+            try { const p = this.poolSensors.current(); if (p && (p.uv || p.level)) out.pool = p; }
+            catch (err) { logger.verbose(`Weather: could not read the pool sensors: ${err.message}`); }
+        }
         if (!s.stationId) return out;
         out.stationUrl = `https://www.wunderground.com/dashboard/pws/${s.stationId}`;
         this.load(s);

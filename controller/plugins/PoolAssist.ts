@@ -46,7 +46,9 @@ export const POOL_ASSIST = 'pool-assist';
 
 // The three hourly sources web/services/state/State.ts registers at start-up (weather log, water temperature, pump hours).
 const sources: { weatherHours?: (a: number, b: number) => WeatherHourIn[]; waterTempHours?: (a: number, b: number) => TempHourIn[]; pumpHours?: (a: number, b: number) => PumpHourIn[]; sensorHours?: (a: number, b: number) => SensorHourIn[];
-    swgAssistProjector?: () => SwgAssistProjectorFn } = {};   // and SWG Assist's own calculation as of a past moment (State.ts swgAssistProjector)
+    swgAssistProjector?: () => SwgAssistProjectorFn;          // and SWG Assist's own calculation as of a past moment (State.ts swgAssistProjector)
+    // the level sensor (controller/modbusSensors, set in app.ts): why it cannot be used (or true), one value a day, the hourly medians
+    levelReady?: () => true | string; levelDaily?: (from: number, to: number) => any[]; levelHours?: (from: number, to: number) => any[] } = {};
 export function setPoolAssistSources(s: typeof sources) { Object.assign(sources, s); }
 
 const num = (x: any) => typeof x === 'number' && isFinite(x) ? x : undefined;
@@ -145,6 +147,15 @@ export function registerNjsCapabilities(reg: CapabilityRegistry = capabilities) 
         }
     });
     add({ id: 'source.salt.daily', kind: 'source', version: '1.0', label: 'The cell\'s salt reading, daily', ready: chlor, impl: { daily: (days: number) => njs().data.saltDaily(days) } });
+    // The ultrasonic level sensor (controller/modbusSensors), against the same mark as the water log's manual 'level' readings (inches, +
+    // above it). daily: one value per local day from the scheduled readings, { t, date, level, refLevel?, units, n, spreadMm, sig }, refLevel
+    // being corrected to the reference pump and valve state; hours: the hourly medians of settled readings. The pool UV sensor needs no
+    // source of its own: it is in source.weather.hours (poolUv, poolUvDose).
+    add({
+        id: 'source.level.daily', kind: 'source', version: '1.0', label: 'The water level sensor (one scheduled reading a day, against your mark)',
+        ready: () => sources.levelReady ? sources.levelReady() : 'this build has no level sensor support',
+        impl: { daily: (a: number, b: number) => sources.levelDaily ? sources.levelDaily(a, b) : [], hours: (a: number, b: number) => sources.levelHours ? sources.levelHours(a, b) : [] }
+    });
     add({ id: 'source.swg.history', kind: 'source', version: '1.0', label: 'SWG Assist\'s decisions', impl: { records: () => njs().data.swgHistory(), toLocal: (r: any[]) => njs().data.toLocalSwgEntries(r) } });
     add({
         id: 'model.fc.swgAssist', kind: 'model', version: '1.0', label: 'SWG Assist\'s built-in FC projection',

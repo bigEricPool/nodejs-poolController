@@ -31,8 +31,9 @@ import { sl } from './controller/comms/ScreenLogic'
 import { startChlorinatorLog, stopChlorinatorLog } from './controller/ChlorinatorLogService';
 import { startPoolMathSync, stopPoolMathSync } from './controller/PoolMathSync';
 import { startPoolMathSwgLog, stopPoolMathSwgLog } from './controller/PoolMathSwgLogService';
-import { poolAssistHost, registerNjsCapabilities } from "./controller/plugins/PoolAssist";
+import { poolAssistHost, registerNjsCapabilities, setPoolAssistSources } from "./controller/plugins/PoolAssist";
 import { modbusSensors } from './controller/modbusSensors/ModbusSensors';
+import { weatherHistory } from './controller/WeatherHistory';
 
 export async function initAsync() {
     try {
@@ -51,6 +52,13 @@ export async function initAsync() {
         registerNjsCapabilities();
         void poolAssistHost.loadAtStartup();
         await modbusSensors.initAsync();
+        // the pool UV and level sensors in the weather log's hours and summary, and the level for the Pool Assist plugin (source.level.daily)
+        weatherHistory.setPoolSensors(modbusSensors);
+        setPoolAssistSources({
+            levelReady: () => { const s = modbusSensors.firstOfType('level'); return !s ? 'no level sensor' : typeof s.zeroDistanceMm !== 'number' ? 'the level sensor has no mark set' : true; },
+            levelDaily: (a, b) => modbusSensors.dailyLevels(a, b),
+            levelHours: (a, b) => modbusSensors.levelHours(a, b)
+        });
         await webApp.initAutoBackup();
         await sl.openAsync();
     } catch (err) { console.log(`Error Initializing nodejs-PoolController ${err.message}`);  }
