@@ -347,6 +347,7 @@ class AutoSwgBench {
             assignTags(next.variants);
         }
         this.writeSettings(next);
+        this.waterVersion++;
         if (this.board) this.boardStale();
         return next;
     }
@@ -1345,8 +1346,7 @@ class AutoSwgBench {
     // The water balance as known now: the level (inches against your mark from the first level reading on, before that against the start of the
     // rows; held at the deck), the evaporation and rain by day, the
     // concentration factor, the local water log, and the level ahead from the newest saved weather forecast (with the hours it would spill).
-    public waterReport(days: number = 30): any {
-        const now = Date.now();
+    public waterReport(days: number = 30, now: number = Date.now()): any {
         const d = Math.max(3, Math.min(400, Math.floor(days) || 30));
         const cfg: any = host().config.autoSwg();
         const gallons = cfg.gallons > 0 ? cfg.gallons : 0;
@@ -1411,8 +1411,35 @@ class AutoSwgBench {
             level: samples, ahead: ahead, aheadMax: round(maxLevel), spillAhead: spillAt, forecastAt: snap ? iso(snap.t) : undefined
         });
     }
-    public addWater(body: any): any { const e = waterLog.add(body); this.longCache = undefined; if (this.board) this.boardStale(); return e; }
-    public removeWater(id: string): boolean { const ok = waterLog.remove(id); this.longCache = undefined; if (ok && this.board) this.boardStale(); return ok; }
+    // The water log changed: the hourly rows stay (they do not read the log), the water report and the scoreboard are worked out again.
+    public addWater(body: any): any { const e = waterLog.add(body); this.waterVersion++; if (this.board) this.boardStale(); return e; }
+    public removeWater(id: string): boolean { const ok = waterLog.remove(id); if (ok) { this.waterVersion++; if (this.board) this.boardStale(); } return ok; }
+
+    // The water report for the route, worked out by the queue and kept for the hour (2026-12-06: worked out on the request it held njsPC 1.3 to
+    // 1.5 s on the Pi). In a new hour the last report answers at once (stale: true) while the queue works out the new one; after a change to the
+    // water log or the settings the request waits for the new one. The hourly rows are the ones the checks and the scoreboard already built.
+    private waterVersion = 0;
+    private waterCache = new Map<number, { hour: number; version: number; at: number; value: any }>();
+    private enqueueWater(days: number): Promise<void> {
+        return this.enqueue(`water ${days}`, async () => {
+            const now = Date.now(), version = this.waterVersion;
+            this.longRows(now);
+            await yieldIfDue();
+            const value = this.waterReport(days, now);
+            if (this.waterCache.size > 8) this.waterCache.clear();
+            this.waterCache.set(days, { hour: Math.floor(now / HOUR_MS), version: version, at: now, value: value });
+        });
+    }
+    public async waterReportCached(days: number = 30): Promise<any> {
+        const d = Math.max(3, Math.min(400, Math.floor(days) || 30));
+        const hour = Math.floor(Date.now() / HOUR_MS);
+        const c = this.waterCache.get(d);
+        if (c && c.version === this.waterVersion && c.hour === hour) return c.value;
+        if (c && c.version === this.waterVersion) { void this.enqueueWater(d); return Object.assign({}, c.value, { stale: true, reportAt: new Date(c.at).toISOString() }); }
+        await this.enqueueWater(d);
+        const n = this.waterCache.get(d);
+        return n ? n.value : this.waterReport(d);
+    }
 
     public cyaReport(days: number, samples: boolean = true): any {
         const now = Date.now();
