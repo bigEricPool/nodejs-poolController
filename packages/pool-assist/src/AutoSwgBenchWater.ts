@@ -68,7 +68,9 @@ export function evaporationInPerHour(waterF: number, airF: number, rh: number, w
 export interface WaterBalance {
     depth: number;                 // the mean depth (inches) the shares are taken on
     t: number[];                   // each row's end
-    level: Float64Array;           // inches above (+) or below (-) the level at the first row, at each row's end
+    level: Float64Array;           // inches above (+) or below (-) at each row's end: against the level at the first row until the first level
+                                   // reading, then against the reading's mark (reset to each reading as it passes)
+    anchoredAt?: number;           // the last level reading the level was reset to (undefined: none, the level is against the first row)
     logConc: Float64Array;         // the log of the concentration factor from the first row's start to each row's end (cumulative)
     evap: Float64Array;            // inches evaporated in the row
     rain: Float64Array;            // inches of rain that reached the pool in the row (the gauge's times rainFactor and a storm's runoff)
@@ -78,14 +80,17 @@ export interface WaterBalance {
 
 // The balance over `rows` (oldest first). Each row's rain counts rainFactor times, and `rainMult(i)` scales it further (a storm's runoff, see
 // Dilution.setRunoff). `waterTempAt` is the water temperature for a row that has none (PoolMath's tests); without either the air temperature plus 2 F
-// is used. Level readings in `events` change nothing here.
+// is used. A level reading in `events` resets the level to the reading (against the mark you chose), so the level does not drift over the months
+// from unlogged water and rain-factor changes; it changes no concentration. The mark counts as the normal level, the one the deck distance
+// (spillInches) is measured from.
 export function waterBalance(rows: WaterHour[], depth: number, s: WaterSettings, events: WaterEvent[] = [], opts: { rainMult?: (i: number) => number; waterTempAt?: (t: number) => number | undefined; spillInches?: number; startLevel?: number } = {}): WaterBalance {
     const n = rows.length;
     const out: WaterBalance = { depth: depth, t: rows.map(r => r.t), level: new Float64Array(n), logConc: new Float64Array(n), evap: new Float64Array(n), rain: new Float64Array(n), spilled: new Float64Array(n), events: [] };
     if (!(depth > 0)) return out;
     const spill = typeof s.spillInches === 'number' ? s.spillInches : (typeof opts.spillInches === 'number' ? opts.spillInches : Infinity);
     const rf = typeof s.rainFactor === 'number' && s.rainFactor > 0 ? s.rainFactor : 1;
-    const evs = events.filter(e => e && isFinite(e.t) && (e.kind === 'add' || e.kind === 'remove') && e.inches > 0).sort((a, b) => a.t - b.t);
+    const evs = events.filter(e => e && isFinite(e.t) && (((e.kind === 'add' || e.kind === 'remove') && (e.inches as number) > 0) || (e.kind === 'level' && typeof e.level === 'number' && isFinite(e.level))))
+        .sort((a, b) => a.t - b.t);
     let ei = 0, level = opts.startLevel || 0, lc = 0, lastWater: number | undefined;
     while (ei < evs.length && n && evs[ei].t <= rows[0].t - HOUR_MS) ei++;
     for (let i = 0; i < n; i++) {
@@ -106,8 +111,9 @@ export function waterBalance(rows: WaterHour[], depth: number, s: WaterSettings,
         // the water log in this hour
         while (ei < evs.length && evs[ei].t <= r.t) {
             const x = evs[ei++];
-            if (x.kind === 'add') { const a = vol(); lc += Math.log(a / (a + x.inches)); level += x.inches; }
-            else level -= x.inches;
+            if (x.kind === 'level') { level = x.level as number; out.anchoredAt = x.t; continue; }
+            if (x.kind === 'add') { const a = vol(); lc += Math.log(a / (a + (x.inches as number))); level += x.inches as number; }
+            else level -= x.inches as number;
             out.events.push(x);
         }
         if (level > spill) { out.spilled[i] = level - spill; level = spill; }

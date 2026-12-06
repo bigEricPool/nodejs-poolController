@@ -1342,7 +1342,8 @@ class AutoSwgBench {
 
     // The CYA path over the last `days` days as known now (every 6 hours, with `samples`), the tests and how the path took each, the additions, the
     // rain k, the advice, the recorded tests and the last drift checks.
-    // The water balance as known now: the level (inches against the start of the rows, held at the deck), the evaporation and rain by day, the
+    // The water balance as known now: the level (inches against your mark from the first level reading on, before that against the start of the
+    // rows; held at the deck), the evaporation and rain by day, the
     // concentration factor, the local water log, and the level ahead from the newest saved weather forecast (with the hours it would spill).
     public waterReport(days: number = 30): any {
         const now = Date.now();
@@ -1400,7 +1401,11 @@ class AutoSwgBench {
             }
         }
         return Object.assign(base, {
-            levelNow: round(levelNow), levelNote: 'inches against the level at the start of the rows; logged water removed lowers it, unlogged removal leaves it high',
+            levelNow: round(levelNow),
+            levelFrom: typeof bal.anchoredAt === 'number' ? 'mark' : 'rows', levelAnchoredAt: typeof bal.anchoredAt === 'number' ? iso(bal.anchoredAt) : undefined,
+            levelNote: typeof bal.anchoredAt === 'number'
+                ? 'inches against your level mark, from the level reading of ' + iso(bal.anchoredAt) + ' on (reset at each reading); the mark counts as the normal level the deck distance is measured from; logged water removed lowers it, unlogged removal leaves it high'
+                : 'inches against the level at the start of the rows (log a level reading to measure against your mark); logged water removed lowers it, unlogged removal leaves it high',
             factor: { days7: round(balanceFactor(bal, now - 7 * DAY_MS, now), 4), days30: round(balanceFactor(bal, now - 30 * DAY_MS, now), 4) },
             days: Array.from(byDay.entries()).map(([day, x]) => ({ date: day, rain: round(x.rain), rainIn: round(x.rainIn), evap: round(x.evap), spilled: round(x.spilled) })),
             level: samples, ahead: ahead, aheadMax: round(maxLevel), spillAhead: spillAt, forecastAt: snap ? iso(snap.t) : undefined
