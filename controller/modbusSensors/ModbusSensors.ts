@@ -42,7 +42,7 @@ import {
     MM_PER_IN, SENSOR_TYPES, TYPE_INFO, UV_REGISTER, zeroFromLevel
 } from './ModbusSensorTypes';
 import {
-    commonSignature, EquipmentSnapshot, isSettled, LevelReading, LevelSession, nextScheduled, Offset, offsets, parseTimes, signatureOf,
+    commonSignature, EquipmentSnapshot, isSettled, LevelReading, LevelSession, median, nextScheduled, Offset, offsets, parseTimes, signatureOf,
     summarizeSession, Transition, transitions
 } from './LevelAnalysis';
 import { hourStart, RollingMean, SensorLog, uvHourOf } from './SensorLog';
@@ -59,7 +59,12 @@ class SensorRuntime {
     // uv
     public rolling: RollingMean;
     public hour: number;
-    public hourValues: number[] = [];
+    public hourValues: number[] = [];      // uv: the hour's readings; level: the hour's settled distances
+    public hourRef: number[] = [];         // level: the hour's settled distances corrected to the reference signature
+    public hourSigs: string[] = [];
+    // The hourly records and (level) the scheduled readings, kept in memory for quick lookups (as far back as their files are kept).
+    public hourly: any[] = [];
+    public sessions: any[] = [];
     // level
     public sig: string;
     public since: number;
@@ -177,9 +182,13 @@ export class ModbusSensorManager {
     }
     // Reloads what the level analysis needs after a restart: the last two days of readings and the transitions of the last offsetDays.
     private async loadRuntimeAsync(cfg: ModbusSensor, rt: SensorRuntime) {
+        const now = Date.now();
+        try {
+            rt.hourly = await this.logFor(cfg, rt, 'hourly').readAsync(now - LONG_KEEP_DAYS * 86400000, now);
+            if (cfg.type === 'level') rt.sessions = await this.logFor(cfg, rt, 'sessions').readAsync(now - LONG_KEEP_DAYS * 86400000, now);
+        } catch (err) { logger.warn(`Modbus sensor ${cfg.id}: could not reload its hourly history: ${err.message}`); }
         if (cfg.type !== 'level') return;
         try {
-            const now = Date.now();
             const raw = await this.logFor(cfg, rt, 'raw').readAsync(now - RECENT_MS, now);
             rt.recent = raw.filter(r => typeof r.d === 'number' && r.sig !== undefined).map(r => ({ t: r.t, mm: -r.d, sig: r.sig, since: r.since }));
             rt.steps = await this.logFor(cfg, rt, 'transitions').readAsync(now - Math.max(1, cfg.offsetDays || 30) * 86400000, now);
@@ -257,6 +266,12 @@ export class ModbusSensorManager {
                 this.updateSteps(cfg, rt, t);
                 const off = this.offsetFor(cfg, rt, rt.sig);
                 ss.refValue = hasZero && settled && off ? levelInUnits(d.value + off.offsetMm, cfg.zeroDistanceMm, cfg.units) : undefined;
+                this.closeHour(id, rt, t, false);
+                if (settled) {
+                    rt.hourValues.push(d.value);
+                    rt.hourSigs.push(rt.sig);
+                    if (off) rt.hourRef.push(d.value + off.offsetMm);
+                }
                 if (rt.session) this.sessionReading(cfg, rt, ss, t, d.value, settled);
                 this.succeeded(cfg, rt, ss);
             }
@@ -281,17 +296,86 @@ export class ModbusSensorManager {
         if (rt.health.faulted) { ss.fault = true; ss.faultText = text; }
         state.emitEquipmentChanges();
     }
-    // UV: when the hour has turned (or at stop), writes the finished hour.
+    // When the hour has turned (or at stop), writes the finished hour. UV: mean, highest and dose. Level: the median settled distance, the
+    // median corrected to the reference signature (when its offsets were known), and the most common signature; in mm of distance, so a
+    // later change of the mark still converts them.
     private closeHour(id: number, rt: SensorRuntime, t: number, force: boolean) {
         const cfg = sys.modbusSensors.find(s => s.id === id);
-        if (!cfg || cfg.type !== 'uv') return;
+        if (!cfg) return;
         const h = hourStart(t);
         if (rt.hour === undefined) rt.hour = h;
         if ((h !== rt.hour || force) && rt.hourValues.length) {
-            this.logFor(cfg, rt, 'hourly').append(uvHourOf(rt.hour, rt.hourValues));
-            rt.hourValues = [];
+            let rec: any;
+            if (cfg.type === 'uv') rec = uvHourOf(rt.hour, rt.hourValues);
+            else {
+                rec = { t: rt.hour, n: rt.hourValues.length, d: median(rt.hourValues), sig: commonSignature(rt.hourSigs.map(s => ({ t: 0, mm: 0, sig: s, since: 0 }))) };
+                if (rt.hourRef.length) rec.dRef = Math.round(median(rt.hourRef) * 10) / 10;
+            }
+            this.logFor(cfg, rt, 'hourly').append(rec);
+            rt.hourly.push(rec);
+            while (rt.hourly.length && rt.hourly[0].t < t - LONG_KEEP_DAYS * 86400000) rt.hourly.shift();
+            rt.hourValues = []; rt.hourRef = []; rt.hourSigs = [];
         }
         if (h !== rt.hour) rt.hour = h;
+    }
+
+    // ---- Lookups for other parts of njsPC (no file reads, so they can be called while answering a request)
+    // The first active sensor of a type (lowest id), the one the lookups below use when no id is given.
+    public firstOfType(type: string): ModbusSensor {
+        let best: ModbusSensor;
+        for (let i = 0; i < sys.modbusSensors.length; i++) {
+            const s = sys.modbusSensors.getItemByIndex(i);
+            if (s.type === type && s.isActive && (!best || s.id < best.id)) best = s;
+        }
+        return best;
+    }
+    // UV by the hour: { t (hour start), n, mean, max, whm2 }.
+    public uvHours(from: number, to: number, id?: number): any[] {
+        const cfg = typeof id === 'number' ? sys.modbusSensors.find(s => s.id === id) : this.firstOfType('uv');
+        const rt = cfg ? this._rt.get(cfg.id) : undefined;
+        if (!cfg || !rt || cfg.type !== 'uv') return [];
+        return rt.hourly.filter(r => r.t >= from && r.t <= to);
+    }
+    // Level by the hour, against the mark in the sensor's units: { t (hour start), n, level, refLevel?, units, sig }. Empty until the mark is set.
+    public levelHours(from: number, to: number, id?: number): any[] {
+        const cfg = typeof id === 'number' ? sys.modbusSensors.find(s => s.id === id) : this.firstOfType('level');
+        const rt = cfg ? this._rt.get(cfg.id) : undefined;
+        if (!cfg || !rt || cfg.type !== 'level' || typeof cfg.zeroDistanceMm !== 'number') return [];
+        const units = cfg.units === 'mm' ? 'mm' : 'in';
+        return rt.hourly.filter(r => r.t >= from && r.t <= to && typeof r.d === 'number').map(r => {
+            const o: any = { t: r.t, n: r.n, level: levelInUnits(r.d, cfg.zeroDistanceMm, cfg.units), units: units, sig: r.sig };
+            if (typeof r.dRef === 'number') o.refLevel = levelInUnits(r.dRef, cfg.zeroDistanceMm, cfg.units);
+            return o;
+        });
+    }
+    // One level per local day from the scheduled readings: the day's last complete reading, corrected to the reference signature when its
+    // offset was known. { t, date, level, refLevel?, units, n, spreadMm, sig }. Empty until the mark is set.
+    public dailyLevels(from: number, to: number, id?: number): any[] {
+        const cfg = typeof id === 'number' ? sys.modbusSensors.find(s => s.id === id) : this.firstOfType('level');
+        const rt = cfg ? this._rt.get(cfg.id) : undefined;
+        if (!cfg || !rt || cfg.type !== 'level' || typeof cfg.zeroDistanceMm !== 'number') return [];
+        const units = cfg.units === 'mm' ? 'mm' : 'in';
+        const byDay = new Map<string, any>();
+        for (const s of rt.sessions) {
+            if (s.failed || typeof s.mm !== 'number' || s.t < from || s.t > to) continue;
+            const d = new Date(s.t);
+            byDay.set(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, s);
+        }
+        return Array.from(byDay.entries()).map(([date, s]) => {
+            const o: any = { t: s.t, date: date, level: levelInUnits(-s.mm, cfg.zeroDistanceMm, cfg.units), units: units, n: s.n, spreadMm: Math.round((s.maxMm - s.minMm) * 10) / 10, sig: s.sig };
+            if (typeof s.refMm === 'number') o.refLevel = levelInUnits(-s.refMm, cfg.zeroDistanceMm, cfg.units);
+            return o;
+        }).sort((a, b) => a.t - b.t);
+    }
+    // The latest readings of the first UV and level sensors, for a dashboard.
+    public current(): { uv?: any, level?: any } {
+        const out: { uv?: any, level?: any } = {};
+        for (const type of ['uv', 'level']) {
+            const cfg = this.firstOfType(type);
+            const ss = cfg ? state.modbusSensors.getItemById(cfg.id) : undefined;
+            if (ss) out[type] = ss.getExtended();
+        }
+        return out;
     }
 
     // ---- Level: equipment signature, transitions, offsets, scheduled readings
@@ -397,6 +481,7 @@ export class ModbusSensorManager {
         if (s.samples.length < 3) {
             const rec = { t: t, start: s.start, failed: 'the equipment did not stay settled long enough', sig: rt.sig };
             this.logFor(cfg, rt, 'sessions').append(rec);
+            rt.sessions.push(rec);
             ss.lastSession = rec;
             logger.info(`Modbus level sensor ${cfg.name || cfg.id}: scheduled reading not taken (${rec.failed})`);
             return;
@@ -412,6 +497,7 @@ export class ModbusSensorManager {
             rec.units = cfg.units === 'mm' ? 'mm' : 'in';
         }
         this.logFor(cfg, rt, 'sessions').append(rec);
+        rt.sessions.push(rec);
         ss.lastSession = rec;
         logger.info(`Modbus level sensor ${cfg.name || cfg.id}: scheduled reading ${rec.level !== undefined ? rec.level + ' ' + rec.units : -sum.mm + ' mm distance'} (${sum.n} readings, '${s.sig}')`);
     }
@@ -426,7 +512,7 @@ export class ModbusSensorManager {
     public async historyAsync(id: number, kind: string, from: number, to: number): Promise<any[]> {
         const cfg = sys.modbusSensors.find(s => s.id === id), rt = this._rt.get(id);
         if (!cfg || !rt) throw new EquipmentNotFoundError(`Modbus sensor ${id} not found`, 'modbusSensor');
-        const kinds = cfg.type === 'uv' ? ['raw', 'hourly'] : ['raw', 'sessions', 'transitions'];
+        const kinds = cfg.type === 'uv' ? ['raw', 'hourly'] : ['raw', 'hourly', 'sessions', 'transitions'];
         if (!kinds.includes(kind)) throw new InvalidEquipmentDataError(`History kind must be one of ${kinds.join(', ')}`, 'modbusSensor', kind);
         return this.logFor(cfg, rt, kind).readAsync(from, to);
     }
