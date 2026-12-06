@@ -44,3 +44,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      # The Pool Assist plugin (packages/pool-assist) builds on its own and its tests are not in npm run test:unit. Checked on the branches
+      # that have it. This bundle is never deployed; the Pi gets the bench thread's --tested release build.
+      - name: Pool Assist plugin (typecheck, tests, build)
+        if: hashFiles('packages/pool-assist/package.json') != ''
+        run: |
+          npm ci --prefix packages/pool-assist
+          npm --prefix packages/pool-assist run typecheck
+          npm --prefix packages/pool-assist test
+          npm --prefix packages/pool-assist run build
