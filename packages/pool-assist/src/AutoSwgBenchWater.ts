@@ -94,18 +94,28 @@ export function sensorLevelEvents(sensor: SensorLevel[], own: WaterEvent[], s: W
     return out.sort((a, b) => a.t - b.t);
 }
 // The water log with the sensor's levels checked against the balance: a sensor level further than max(sensorGateIn, 3 x its spread) from the
-// level the balance had reached just before it is dropped (a misread echo, a splash). Run once with the entered settings, before the fit, so a
-// level's fate depends only on what came before it. Until a first level reading anchors the balance to the mark, a sensor level is taken as is.
+// level the balance had reached just before it is held back (a misread echo, a splash). The next sensor level settles it: if that one also
+// misses the balance but agrees with the held one (within the same margin, after the balance's own change between the two), the water really
+// moved without a log entry (a backwash, a splash-out, a leak, a forgotten entry) and the second level is taken and resets the balance; the
+// held one stays dropped. Otherwise the held one was a misread. So one bad day is dropped, and a real step is followed from its second day.
+// Run once with the entered settings, before the fit, so a level's fate depends only on what came before it and not on the fit. With the
+// entered rain factor the balance runs a little low after a big storm (about 0.2 in per inch of rain over a fitted factor of 1.2): well inside
+// the margin. Until a first level reading anchors the balance to the mark, a sensor level is taken as is.
 export function gateSensorLevels(rows: WaterHour[], depth: number, s: WaterSettings, events: WaterEvent[], opts: { waterTempAt?: (t: number) => number | undefined; spillInches?: number } = {}):
     { events: WaterEvent[]; dropped: { t: number; level: number; predicted: number }[] } {
     const dropped: { t: number; level: number; predicted: number }[] = [];
     if (!events.some(e => e && e.source === 'sensor') || !(depth > 0)) return { events: events, dropped: dropped };
     const gate = typeof s.sensorGateIn === 'number' ? s.sensorGateIn : SENSOR_DEFAULTS.sensorGateIn;
+    const margin = (...es: WaterEvent[]) => Math.max(gate, ...es.map(e => 3 * (e.spreadIn || 0)));
     const out = new Set<WaterEvent>();
+    let held: { e: WaterEvent; predicted: number } | undefined;
     waterBalance(rows, depth, s, events, Object.assign({}, opts, {
         acceptLevel: (e: WaterEvent, predicted: number, anchored: boolean) => {
-            if (e.source !== 'sensor' || !anchored) return true;
-            if (Math.abs((e.level as number) - predicted) <= Math.max(gate, 3 * (e.spreadIn || 0))) return true;
+            if (e.source !== 'sensor') { held = undefined; return true; }      // a reading of yours settles it
+            if (!anchored || Math.abs((e.level as number) - predicted) <= margin(e)) { held = undefined; return true; }
+            // what the held level would read now: it plus the balance's change since then
+            if (held && Math.abs((e.level as number) - ((held.e.level as number) + predicted - held.predicted)) <= margin(e, held.e)) { held = undefined; return true; }
+            held = { e: e, predicted: predicted };
             out.add(e); dropped.push({ t: e.t, level: e.level as number, predicted: Math.round(predicted * 100) / 100 });
             return false;
         }
@@ -242,13 +252,18 @@ export function fitWaterFromLevels(cal: WaterCalibration, events: WaterEvent[], 
     const idx = (t: number) => { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (cal.t[m] <= t) lo = m + 1; else hi = m; } return lo - 1; };
     const sum = (a: Float64Array, t1: number, t2: number) => { const i = idx(t1), j = idx(t2); return (j >= 0 ? a[j] : 0) - (i >= 0 ? a[i] : 0); };
     const known = events.filter(e => e && e.t <= asOf);
-    // A sensor level too spread to trust is not fitted from; one only a day after another sensor level is skipped until the stretch is
-    // sensorFitMinDays long (a day's evaporation is close to the sensor's noise). Thinned from the oldest, so a newer level never changes an older pick.
+    // A sensor level too spread to trust is not fitted from. A stretch with a sensor level at either end must be sensorFitMinDays long (a day's
+    // evaporation is close to the sensor's noise): a sensor level that close to the level before it is skipped, and a reading of yours that
+    // close after a sensor level takes its place. Readings of yours are never skipped.
     const minGap = (typeof entered.sensorFitMinDays === 'number' ? entered.sensorFitMinDays : SENSOR_DEFAULTS.sensorFitMinDays) * DAY_MS;
     const levels: WaterEvent[] = [];
     for (const e of known.filter(e => e.kind === 'level' && typeof e.level === 'number' && isFinite(e.level) && !e.noFit).sort((a, b) => a.t - b.t)) {
         const prev = levels[levels.length - 1];
-        if (e.source === 'sensor' && prev && prev.source === 'sensor' && e.t - prev.t < minGap) continue;
+        if (prev && e.t - prev.t < minGap && (e.source === 'sensor' || prev.source === 'sensor')) {
+            if (e.source === 'sensor') continue;
+            levels[levels.length - 1] = e;
+            continue;
+        }
         levels.push(e);
     }
     const first = cal.t[0] - HOUR_MS, last = cal.t[n - 1];

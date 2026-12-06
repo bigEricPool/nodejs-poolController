@@ -121,8 +121,56 @@ describe('the sensor\'s levels in the fit', () => {
         const sd = sensorDays(r, 1, 1, [4, 8, 12]);
         sd[1].spreadMm = 15;
         const sensor = sensorLevelEvents(sd, [], s, day(20), utcDay);
-        const own: WaterEvent[] = [{ t: day(5), kind: 'level', level: sd[0].level - 0.2 }];
+        const own: WaterEvent[] = [{ t: day(7), kind: 'level', level: sd[0].level - 0.6 }];
         const fit = fitWaterFromLevels(cal, sensor.concat(own), day(20), s);
-        expect(fit.pairs.map(p => [p.t1, p.t2])).toEqual([[sd[0].t, day(5)], [day(5), sd[2].t]]);
+        expect(fit.pairs.map(p => [p.t1, p.t2])).toEqual([[sd[0].t, day(7)], [day(7), sd[2].t]]);
+    });
+    it('a reading of yours within the minimum stretch of a sensor level takes its place; a sensor level just after yours is skipped', () => {
+        const r = rows(20);
+        const cal = waterCalibration(r, D);
+        const s = normalizeWaterSettings({});
+        const sd = sensorDays(r, 1, 1, [2, 6, 11]);
+        const sensor = sensorLevelEvents(sd, [], s, day(20), utcDay);
+        const own: WaterEvent[] = [{ t: day(7), kind: 'level', level: 0 }, { t: day(10) + 12 * HOUR_MS, kind: 'level', level: -0.5 }];
+        const fit = fitWaterFromLevels(cal, sensor.concat(own), day(20), s);
+        // sensor day 6 gives way to your day 7; sensor day 11 is too close after your day 10.5
+        expect(fit.pairs.map(p => [p.t1, p.t2])).toEqual([[sd[0].t, day(7)], [day(7), day(10) + 12 * HOUR_MS]]);
+    });
+});
+
+// The reviewer's scenarios (bench thread, 2026-12-06): a pool with no rain and no evaporation, sensor spread 0.05 in, default gate.
+describe('the gate does not lock the sensor out', () => {
+    const r = rows(12);
+    const s = normalizeWaterSettings({ evapScale: 0 });
+    const lv = (d: number, level: number): WaterEvent => ({ t: day(d) + 6 * HOUR_MS, kind: 'level', level: level, source: 'sensor', spreadIn: 0.05 });
+    const kept = (g: { events: WaterEvent[] }) => g.events.filter(e => e.source === 'sensor').map(e => e.level);
+    it('a misread first level is dropped and the true values after it are kept', () => {
+        const g = gateSensorLevels(r, D, s, [lv(1, 6), lv(2, 2), lv(3, 2), lv(4, 2), lv(5, 2), lv(6, 2)]);
+        // 6 starts the mark frame (nothing anchored before it); 2 misses it and is held; the next 2 agrees and re-anchors
+        expect(kept(g)).toEqual([6, 2, 2, 2, 2]);
+        expect(g.dropped.map(x => x.level)).toEqual([2]);
+        const b = waterBalance(r, D, s, g.events);
+        expect(b.level[b.level.length - 1]).toBeCloseTo(2, 5);
+    });
+    it('a misread among good levels is dropped alone', () => {
+        const own: WaterEvent[] = [{ t: day(1), kind: 'level', level: 2 }];
+        const g = gateSensorLevels(r, D, s, own.concat([lv(2, 2), lv(3, 6), lv(4, 2), lv(5, 2)]));
+        expect(kept(g)).toEqual([2, 2, 2]);
+        expect(g.dropped.map(x => x.level)).toEqual([6]);
+    });
+    it('a real drop nobody logged is followed from the second sensor day', () => {
+        const own: WaterEvent[] = [{ t: day(1), kind: 'level', level: 2 }];
+        const g = gateSensorLevels(r, D, s, own.concat([lv(2, 0), lv(3, 0), lv(4, 0), lv(5, 0)]));
+        expect(kept(g)).toEqual([0, 0, 0]);
+        expect(g.dropped.map(x => x.t)).toEqual([day(2) + 6 * HOUR_MS]);
+        const b = waterBalance(r, D, s, g.events);
+        expect(b.anchoredBy).toBe('sensor');
+        expect(b.level[b.level.length - 1]).toBeCloseTo(0, 5);
+    });
+    it('two misreads that disagree with each other are both dropped', () => {
+        const own: WaterEvent[] = [{ t: day(1), kind: 'level', level: 2 }];
+        const g = gateSensorLevels(r, D, s, own.concat([lv(2, 6), lv(3, -3), lv(4, 2)]));
+        expect(kept(g)).toEqual([2]);
+        expect(g.dropped.map(x => x.level)).toEqual([6, -3]);
     });
 });
