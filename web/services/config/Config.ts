@@ -43,7 +43,7 @@ import { setPoolMathSettings } from "../../../controller/PoolMathSync";
 import { setPoolMathSwgLogSettings } from "../../../controller/PoolMathSwgLogService";
 import { armWeatherLog } from '../state/State';
 import { normalizeWeatherSettings } from '../../../controller/WeatherHistory';
-import { autoSwgBench } from "../../../controller/AutoSwgBench";
+import { poolAssistHost } from "../../../controller/plugins/PoolAssist";
 
 export class ConfigRoute {
     private static securitySessions: Map<string, any> = new Map<string, any>();
@@ -1064,15 +1064,10 @@ export class ConfigRoute {
         // SWG Assist: persisted settings for the PoolMath-driven SWG% recommendation
         // feature. The computed recommendation itself is runtime state, exposed
         // under /state/autoSwg/* (see web/services/state/State.ts).
-        // SWG Assist Model Bench settings: enabled, the pool geometry, the variants. A variant whose definition changes gets a new version.
-        app.get('/config/autoSwg/bench', (req, res, next) => {
-            try { return res.status(200).send(autoSwgBench.getSettings()); } catch (err) { next(err); }
-        });
-        app.put('/config/autoSwg/bench', (req, res, next) => {
-            try { return res.status(200).send(autoSwgBench.putSettings(req.body)); } catch (err) { next(err); }
-        });
+        // SWG Assist Model Bench settings (GET/PUT): the Pool Assist plugin's route, through its host (503 while it is not loaded).
+        app.use('/config/autoSwg/bench', poolAssistHost.dispatcher('/config/autoSwg/bench'));
         app.get('/config/autoSwg', (req, res) => {
-            return res.status(200).send(Object.assign({}, sys.autoSwg.get(true), { shareCode: sys.autoSwg.shareCode, poolName: sys.autoSwg.poolName, swgLbsPerDay: sys.autoSwg.swgLbsPerDay, gallons: sys.autoSwg.gallons, gallonsSource: sys.autoSwg.gallonsSource, automationAvailable: sys.autoSwg.automationAvailable, gate: autoSwgGateInfo(sys.autoSwg), awayStatus: sys.autoSwg.awayStatus, swgWindow: autoSwgRunWindowInfo() }));
+            return res.status(200).send(Object.assign({}, sys.autoSwg.get(true), { shareCode: sys.autoSwg.shareCode, poolName: sys.autoSwg.poolName, swgLbsPerDay: sys.autoSwg.swgLbsPerDay, gallons: sys.autoSwg.gallons, gallonsSource: sys.autoSwg.gallonsSource, automationAvailable: sys.autoSwg.automationAvailable, activeModel: sys.autoSwg.activeModel, backupModel: sys.autoSwg.backupModel, gate: autoSwgGateInfo(sys.autoSwg), awayStatus: sys.autoSwg.awayStatus, swgWindow: autoSwgRunWindowInfo() }));
         });
         app.put('/config/autoSwg', async (req, res, next) => {
             try {
@@ -1122,7 +1117,7 @@ export class ConfigRoute {
                 // and the dashboard show it within seconds rather than at the next check.
                 if (awayWasActive !== sys.autoSwg.awayActive) noteAutoSwgAwayToggled(sys.autoSwg.awayActive);
                 armAutoSwgAutoCheck(0, (!awayWasActive && sys.autoSwg.awayActive) || (awayWasActive && !sys.autoSwg.awayActive) ? 3 * 1000 : undefined);
-                return res.status(200).send(Object.assign({}, sys.autoSwg.get(true), { shareCode: sys.autoSwg.shareCode, poolName: sys.autoSwg.poolName, swgLbsPerDay: sys.autoSwg.swgLbsPerDay, gallons: sys.autoSwg.gallons, gallonsSource: sys.autoSwg.gallonsSource, automationAvailable: sys.autoSwg.automationAvailable, gate: autoSwgGateInfo(sys.autoSwg), awayStatus: sys.autoSwg.awayStatus, swgWindow: autoSwgRunWindowInfo() }));
+                return res.status(200).send(Object.assign({}, sys.autoSwg.get(true), { shareCode: sys.autoSwg.shareCode, poolName: sys.autoSwg.poolName, swgLbsPerDay: sys.autoSwg.swgLbsPerDay, gallons: sys.autoSwg.gallons, gallonsSource: sys.autoSwg.gallonsSource, automationAvailable: sys.autoSwg.automationAvailable, activeModel: sys.autoSwg.activeModel, backupModel: sys.autoSwg.backupModel, gate: autoSwgGateInfo(sys.autoSwg), awayStatus: sys.autoSwg.awayStatus, swgWindow: autoSwgRunWindowInfo() }));
             }
             catch (err) { next(err); }
         });

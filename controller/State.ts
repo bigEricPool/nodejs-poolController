@@ -30,6 +30,7 @@ import { delayMgr } from './Lockouts';
 import { time } from 'console';
 import { getCoordinatesForZip } from './zipCoords';
 import { tempHistory } from './TempHistory';
+import { sensorHistory } from './SensorHistory';
 import { config } from '../config/Config';
 
 export class State implements IState {
@@ -539,6 +540,11 @@ export class State implements IState {
                 body.minTemp24hAt = typeof ext !== 'undefined' ? Timestamp.toISOLocal(new Date(ext.low.t)) : undefined;
             }
         } catch (err) { logger.warn(`Could not update the temperature averages: ${err.message}`); }
+        // the solar and air sensors, hourly, for the SWG Assist bench (SensorHistory.ts), in F
+        try {
+            const toF = (x: number) => typeof x === 'number' && isFinite(x) ? (sys.board.valueMaps.tempUnits.getName(this.temps.units) === 'C' ? x * 9 / 5 + 32 : x) : undefined;
+            sensorHistory.record(toF(this.temps.solar), toF(this.temps.air));
+        } catch (err) { logger.warn(`Could not record the solar and air sensors: ${err.message}`); }
     }
     // The water sensor that reads a body while it is off: the first for the pool, and for the spa the second when the bodies have their own
     // sensors, else the shared first. A shared sensor is not used while the other body is on, since it then reads that body's water.

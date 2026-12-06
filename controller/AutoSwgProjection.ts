@@ -47,6 +47,8 @@ import { cachedPageHtml, computeRecommendation } from './AutoSwgService';
 import { readAutoSwgHistory, toLocalSwgEntries } from './AutoSwgHistory';
 import { readPowerEvents } from './AutoSwgCycleCount';
 import { archivedChlorineAdditions, archivedCyaReadings, archivedFcReadings, archivedSwgEvents, archivedWaterTemps } from './PoolMathArchive';
+import { capabilities, CapabilityRegistry } from './plugins/Registry';
+import { parseModelRef } from './SwgAssistEstimator';
 
 const KEEP_MONTHS = 48;
 const PRUNE_EVERY_MS = 24 * 3600000;
@@ -246,15 +248,14 @@ export async function updateProjectionPoints(cfg: { shareCode: string; poolName?
         projectionLog.add(runs.filter(r => !(idOf(r) >= since)).map(r => afterOf(r, r.outputs.projectedCurrentFc)));
         // The tests that started a run: the test itself is the first point of that run's line (no calculation).
         projectionLog.add(leads.map(w => stamp({ t: w.readingT, fc: round2(w.value), kind: 'lead' as ProjectionKind, run: w.run })));
-        const html = cachedPageHtml(HTML_MAX_AGE_MS);
-        if (!html || !cfg.shareCode) return false;
+        if (!cfg.shareCode) return false;
         const base = { shareCode: cfg.shareCode, poolName: cfg.poolName || undefined, inFlight: undefined as any };
-        const tasks: { kind: ProjectionKind; t: number; run: number; params: any; record?: any }[] = [];
+        const tasks: { kind: ProjectionKind; t: number; run: number; params: any; record?: any; runRecord?: any }[] = [];
         // The `after` of every apply from the power log on: calculated at the apply's time from what was known then.
         for (const r of runs) {
             const id = idOf(r);
             if (!(id >= since) || projectionLog.has('after', id, id) || failed.has(keyOf('after', id, id))) continue;
-            tasks.push({ kind: 'after', t: id, run: id, params: Object.assign({}, withChlorCycle(r.inputs, cyc), base, { asOf: new Date(id) }), record: r });
+            tasks.push({ kind: 'after', t: id, run: id, params: Object.assign({}, withChlorCycle(r.inputs, cyc), base, { asOf: new Date(id) }), record: r, runRecord: r });
         }
         // What the previous run expected at the time of each apply, from only the readings it had.
         for (let i = 1; i < runs.length; i++) {
@@ -263,7 +264,7 @@ export async function updateProjectionPoints(cfg: { shareCode: string; poolName?
             if (t < from || projectionLog.has('before', t, run) || failed.has(keyOf('before', t, run))) continue;
             const readingAt = new Date(prev.outputs.mostRecentFc.ts);
             if (isNaN(readingAt.getTime())) continue;
-            tasks.push({ kind: 'before', t: t, run: run, params: Object.assign({}, withChlorCycle(next.inputs, cyc), base, { asOf: new Date(t), dataAsOf: readingAt }) });
+            tasks.push({ kind: 'before', t: t, run: run, params: Object.assign({}, withChlorCycle(next.inputs, cyc), base, { asOf: new Date(t), dataAsOf: readingAt }), runRecord: prev });
         }
         // What the run in force expected at the time of each FC test (from the readings before it).
         for (const reading of archivedFcReadings()) {
@@ -274,7 +275,7 @@ export async function updateProjectionPoints(cfg: { shareCode: string; poolName?
             if (!current) continue;
             const run = idOf(current);
             if (projectionLog.has('reading', t, run) || failed.has(keyOf('reading', t, run))) continue;
-            tasks.push({ kind: 'reading', t: t, run: run, params: Object.assign({}, withChlorCycle(current.inputs, cyc), base, { asOf: new Date(t - 60000) }) });
+            tasks.push({ kind: 'reading', t: t, run: run, params: Object.assign({}, withChlorCycle(current.inputs, cyc), base, { asOf: new Date(t - 60000) }), runRecord: current });
         }
         // What the run in force expected at the top of each hour: the last HOURLY_DAYS days, and every hour from the power log's first line on (the
         // hours the cycle count covers, no further back than LOOKBACK_DAYS; once they are there this costs only the look-ups).
@@ -288,17 +289,29 @@ export async function updateProjectionPoints(cfg: { shareCode: string; poolName?
             if (projectionLog.has('hourly', t, run) || failed.has(keyOf('hourly', t, run))) continue;
             const readingAt = new Date(current.outputs.mostRecentFc.ts);
             if (isNaN(readingAt.getTime())) continue;
-            tasks.push({ kind: 'hourly', t: t, run: run, params: Object.assign({}, withChlorCycle(current.inputs, cyc), base, { asOf: new Date(t), dataAsOf: readingAt }) });
+            tasks.push({ kind: 'hourly', t: t, run: run, params: Object.assign({}, withChlorCycle(current.inputs, cyc), base, { asOf: new Date(t), dataAsOf: readingAt }), runRecord: current });
         }
         // What a run that came from a new test expected at the top of each hour between the test and its apply, from only what it knew (as for the hourly points).
         for (const w of leads) {
             const readingAt = new Date(w.readingT);
             for (const t of w.hours) {
                 if (projectionLog.has('lead', t, w.run) || failed.has(keyOf('lead', t, w.run))) continue;
-                tasks.push({ kind: 'lead', t: t, run: w.run, params: Object.assign({}, withChlorCycle(w.record.inputs, cyc), base, { asOf: new Date(t), dataAsOf: readingAt }) });
+                tasks.push({ kind: 'lead', t: t, run: w.run, params: Object.assign({}, withChlorCycle(w.record.inputs, cyc), base, { asOf: new Date(t), dataAsOf: readingAt }), runRecord: w.record });
             }
         }
         if (tasks.length === 0) return true;
+        // A run an active model drove (its record's drivenBy, SwgAssistEstimator.ts) is that model's line, not the built-in calculation's: its points come
+        // from the model (modelPoints), and its `after` is the record's FC (the model's FC now at the apply).
+        const driven = tasks.filter(x => drivenOf(x.runRecord));
+        if (driven.length) {
+            const made = await modelPoints(driven, stamp, afterOf);
+            if (made > 0) logger.verbose(`SWG Assist: ${made} projected FC point${made === 1 ? '' : 's'} added from the active model.`);
+        }
+        tasks.splice(0, tasks.length, ...tasks.filter(x => !drivenOf(x.runRecord)));
+        if (tasks.length === 0) return true;
+        // the built-in calculation's points need the PoolMath page the last calculation read (the model's do not)
+        const html = cachedPageHtml(HTML_MAX_AGE_MS);
+        if (!html) return false;
         const local = toLocalSwgEntries(history);
         const archive = { fc: archivedFcReadings(), swg: archivedSwgEvents(), cya: archivedCyaReadings(), chlorine: archivedChlorineAdditions(), temp: archivedWaterTemps() };
         let made = 0;
@@ -326,6 +339,47 @@ export async function updateProjectionPoints(cfg: { shareCode: string; poolName?
         busy = false;
         if (again) { again = false; void updateProjectionPoints(cfg); }
     }
+}
+
+// The model that drove a run, from its apply record: the capability, the variant, the version and the check its run was made at. Undefined for a run the
+// built-in calculation drove.
+export function drivenOf(r: any): { id: string; variant: string; version: number; run: number } | undefined {
+    const c = r && r.drivenBy && r.outputs && r.outputs.control;
+    const m = c ? parseModelRef(r.drivenBy) : undefined;
+    const run = c && typeof c.run === 'string' ? new Date(c.run).getTime() : NaN;
+    return m && typeof c.version === 'number' && isFinite(run) ? { id: m.id, variant: m.variant, version: c.version, run: run } : undefined;
+}
+// The points of the runs a model drove, asked of that model (FC model contract 1.3, lineAt), one call per run. A point the model cannot give now (its
+// plugin not loaded, its fit gone, an hour it cannot work out yet) is left out and asked for again at the next update; it is never filled in with the
+// built-in calculation's. Returns how many points were added.
+export async function modelPoints(tasks: { kind: ProjectionKind; t: number; run: number; runRecord?: any; record?: any }[], stamp: (p: ProjectionPoint) => ProjectionPoint,
+    afterOf: (r: any, fc: number) => ProjectionPoint, reg: CapabilityRegistry = capabilities): Promise<number> {
+    let made = 0;
+    const byRun = new Map<number, typeof tasks>();
+    for (const x of tasks) {
+        if (x.kind === 'after' && x.record) { projectionLog.add([stamp(afterOf(x.record, x.record.outputs.projectedCurrentFc))]); made++; continue; }
+        const l = byRun.get(x.run); if (l) l.push(x); else byRun.set(x.run, [x]);
+    }
+    for (const list of byRun.values()) {
+        const d = drivenOf(list[0].runRecord);
+        if (!d) continue;
+        try {
+            const impl: any = reg.get(d.id, '1.3');
+            if (!impl || typeof impl.lineAt !== 'function') continue;
+            // a `reading` point is what the run expected a minute before the test (as the built-in one is)
+            const at = (x: { kind: ProjectionKind; t: number }) => x.kind === 'reading' ? x.t - 60000 : x.t;
+            const got: any = await impl.lineAt(d.variant, d.version, d.run, list.map(at));
+            if (!Array.isArray(got)) continue;
+            const fcAt = new Map<number, number>(got.filter((p: any) => p && typeof p.fc === 'number').map((p: any) => [p.t, p.fc] as [number, number]));
+            const pts: ProjectionPoint[] = [];
+            for (const x of list) { const fc = fcAt.get(at(x)); if (typeof fc === 'number') pts.push(stamp({ t: x.t, fc: round2(fc), kind: x.kind, run: x.run })); }
+            projectionLog.add(pts);
+            made += pts.length;
+        }
+        catch (err) { logger.verbose(`SWG Assist: the active model's projected FC points could not be worked out yet: ${err && err.message}`); }
+        await pause(PAUSE_MS);
+    }
+    return made;
 }
 
 // Called every ten minutes (with the salt sample): once for each hour, brings the points up to date so the hourly point of the hour just begun is written.

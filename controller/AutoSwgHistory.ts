@@ -55,7 +55,7 @@ export const AUTO_SWG_ALGORITHM_VERSION = 3;
 // line up against the FC history when judging how the calculation did.
 export const AUTO_SWG_LOGGED_SETTINGS = [
     'enabled', 'chlorinatorId', 'gallons', 'swgLbsPerDay', 'swgStartTime', 'swgStopTime', 'scheduleId', 'timezone',
-    'controlMode', 'fcLow', 'fcHigh', 'bandBiasPerDay', 'bandBoostPeriods', 'bandPeakCap', 'bandIntegral', 'bandScaledBias', 'targetFc', 'targetPeriodsAbove', 'targetPeriodsBelow', 'newTargetDateThresholdPpm', 'autoStepEnabled',
+    'controlMode', 'fcLow', 'fcHigh', 'bandBiasPerDay', 'bandBoostPeriods', 'bandPeakCap', 'bandIntegral', 'bandScaledBias', 'shadowModel', 'activeModel', 'backupModel', 'targetFc', 'targetPeriodsAbove', 'targetPeriodsBelow', 'newTargetDateThresholdPpm', 'autoStepEnabled',
     'autoApplyEnabled', 'autoCheckEnabled', 'autoCheckHours', 'autoCheckStartTime', 'autoApplyWarnThresholdPct',
     'windowDays', 'daytimeLossSharePct', 'creditChlorineAdditions', 'fcAnomalyTolerancePpm',
     'projectionWeight', 'projectionTaperStartDays', 'projectionTaperEndDays', 'overshootPpmPerDay', 'protectOvernightLow', 'nightBurnRatio', 'burnTempAdjust',
@@ -72,6 +72,7 @@ export interface AutoSwgHistoryRecord {
     changes?: AutoSwgSettingChange[]; // settings only: what changed
     via?: 'tune' | 'auto-tune' | 'away-ended'; // settings only: the change was applied from the Tune dialog, or by auto tune
     algorithm?: number;       // AUTO_SWG_ALGORITHM_VERSION when this was written (absent on older records)
+    drivenBy?: string;        // auto only: the active model whose FC now and burn set this % ('model.fc.bench:variant', its basis in outputs.control); absent: the built-in calculation
     trigger?: AutoSwgApplyTrigger; // auto only: what caused it (absent on records written before this was kept)
     // auto only: what this apply did with the target date. 'kept' = refreshed against the original deadline; 'new' = a new
     // target was started; 'new-extended' = a new target whose deadline was then moved out to when consumption alone reaches

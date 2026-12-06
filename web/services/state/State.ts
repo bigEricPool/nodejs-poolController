@@ -30,7 +30,9 @@ import { conn } from "../../../controller/comms/Comms";
 import { config } from "../../../config/Config";
 
 import { ServiceParameterError } from "../../../controller/Errors";
-import { buildCombinedHistory, buildProjectionAccuracy, buildTune, buildWhatIfSweep, computeRecommendation, computeSwgCapacity, formatLocalDateTime, latestCheckMs, minutesToHHMM, missedScheduledCheck, nextScheduledCheck, nextWindowStartAfter, releaseCalculationCaches } from "../../../controller/AutoSwgService";
+import { fetchShadowInput, readShadow, recordShadow, ShadowFetch, SHADOW_KEEP_DAYS, SHADOW_MAX_AGE_MS } from "../../../controller/SwgAssistShadow";
+import { checkTrigger, makeEstimator } from "../../../controller/SwgAssistTrigger";
+import { buildCombinedHistory, buildProjectionAccuracy, buildTune, buildWhatIfSweep, cachedPageHtml, computeRecommendation, computeSwgCapacity, formatLocalDateTime, latestCheckMs, minutesToHHMM, missedScheduledCheck, nextScheduledCheck, nextWindowStartAfter, releaseCalculationCaches } from "../../../controller/AutoSwgService";
 import type { AutoSwgParams, PageReadings } from "../../../controller/AutoSwgService";
 import { appendTuneHistory, markLastTuneApplied, markLastTuneHeld, readTuneHistory } from "../../../controller/AutoSwgTuneHistory";
 import type { TuneResult } from "../../../controller/AutoSwgService";
@@ -51,7 +53,6 @@ import { chlorinatorPowerLog } from "../../../controller/ChlorinatorPowerLog";
 import { cellUsageInfo, firstChlorinatorId, recountCellUsage, setChlorinatorPowerSource, setOwnSwgEntriesSource } from "../../../controller/ChlorinatorLogService";
 import { poolMathSwgLogStatus, setPoolMathSwgFeeder, submitPoolMathSwgEntry } from "../../../controller/PoolMathSwgLogService";
 import { onPoolMathUpdated, poolMathHistory, poolMathHistoryKinds, poolMathSyncStatus, requestPoolMathRefresh } from "../../../controller/PoolMathSync";
-import { registerBenchHistorySource } from "../../../controller/AutoSwgBenchHistorySource";
 import { ChlorinatorStateMessage } from "../../../controller/comms/messages/status/ChlorinatorStateMessage";
 import { weatherHistory } from "../../../controller/WeatherHistory";
 
@@ -70,28 +71,31 @@ export function armWeatherLog(delayMs: number = WEATHER_FIRST_DELAY_MS) {
     }, delayMs);
     weatherTimer.unref();
 }
-import { autoSwgBench, setBenchPumpSource, setBenchWaterTempSource, setBenchWeatherSource } from "../../../controller/AutoSwgBench";
+import { initPoolAssistRoutes, poolAssistHost, setPoolAssistSources } from "../../../controller/plugins/PoolAssist";
+import { sensorHistory } from "../../../controller/SensorHistory";
 import { tempHistory } from "../../../controller/TempHistory";
 
-// The SWG Assist Model Bench's hourly inputs (controller/AutoSwgBench.ts). Each is read only when the bench fits or scores, and a source that
+// The SWG Assist Model Bench's hourly inputs (the Pool Assist plugin, packages/pool-assist). Each is read only when the bench fits or scores, and a source that
 // throws or has nothing simply leaves that input missing in the bench's rows.
 //   weather      the hourly weather log (sunlight, rain), as the station is configured in the `weather` section
 //   water temp   the pool body's hourly mean while the pump ran (TempHistory), from the first hour asked for
 //   pump         the seconds a pump ran in each hour: the longest-running pump of the hour, so no pump id is set here and a second pump
 //                (a booster, say) is not added on top of the filter pump
-setBenchWeatherSource((from, to) => weatherHistory.hours(config.getSection('weather'), from, to));
-setBenchWaterTempSource((from, to) => {
+setPoolAssistSources({ weatherHours: (from, to) => weatherHistory.hours(config.getSection('weather'), from, to) });
+setPoolAssistSources({ waterTempHours: (from, to) => {
     const days = Math.max(1, Math.ceil((Date.now() - from) / 86400000) + 1);
     const r = tempHistory.range(1, days, false);
     const out: { t: number; v: number }[] = [];
     for (let i = 0; i < r.t.length; i++) if (r.t[i] >= from && r.t[i] < to && typeof r.v[i] === 'number') out.push({ t: r.t[i], v: r.v[i] });
     return out;
-});
-setBenchPumpSource((from, to) => {
+} });
+//   solar sensor the solar temperature sensor (rooftop air by the collectors) and the air temperature sensor, hourly (SensorHistory.ts)
+setPoolAssistSources({ sensorHours: (from, to) => sensorHistory.hours(from, to) });
+setPoolAssistSources({ pumpHours: (from, to) => {
     const byHour = new Map<number, number>();
     for (const h of pumpPower.hours(from, to)) byHour.set(h.t, Math.max(byHour.get(h.t) || 0, Math.min(3600, h.on)));
     return Array.from(byHour.keys()).sort((x, y) => x - y).map(t => ({ t: t, seconds: byHour.get(t) }));
-});
+} });
 import { historyRegistry, parseHistoryQuery } from "../../../controller/History";
 import { registerBuiltInHistorySources } from "../../../controller/HistorySources";
 import { autoSwgHistorySource } from "../../../controller/AutoSwgHistorySource";
@@ -493,6 +497,8 @@ function autoSwgSettingsKey(): string {
 // Resolves to a skip message (and changes nothing) when a Refresh has no new FC reading to
 // work from, otherwise undefined.
 async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNote?: string): Promise<string | undefined> {
+    // the time every model at this check works from (SwgAssistTrigger.ts)
+    const triggerAt = checkTrigger.begin();
     let cfg = sys.autoSwg;
     if (!cfg.shareCode) throw new ServiceParameterError('SWG Assist is not configured: shareCode is required.', 'autoSwg', 'shareCode', cfg.shareCode);
     // The in-flight target (the last apply's FC and deadline), if there's one still ahead.
@@ -548,40 +554,28 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
         let since = Date.now() - cfg.stormMaxDays * 86400000;
         stormOutages = (state.autoSwg.outages || []).filter(o => o && new Date(o.to).getTime() >= since).map(o => ({ from: o.from, to: o.to }));
     }
-    let result = await computeRecommendation({
-        shareCode: cfg.shareCode,
-        poolName: cfg.poolName || undefined,
-        gallons: cfg.gallons,
-        swgLbsPerDay: cfg.swgLbsPerDay,
-        swgStartTime: swgStartTime,
-        swgStopTime: swgStopTime,
-        timezone: cfg.timezone,
-        windowDays: cfg.windowDays,
-        targetFc: cfg.effectiveTargetFc,
-        targetPeriodsAbove: cfg.targetPeriodsAbove,
-        targetPeriodsBelow: cfg.targetPeriodsBelow,
+    // The shadow model's control input, read before the calculation (it only reads what the model kept, so it returns at once). Never fails the check.
+    let shadow: ShadowFetch | undefined;
+    if (cfg.shadowModel) { try { shadow = fetchShadowInput(cfg.shadowModel, Date.now()); } catch (err) { shadow = { model: cfg.shadowModel, fallback: `its control input failed: ${err && err.message}` }; } }
+    // The active model (SwgAssistEstimator.ts): asked once the calculation knows the newest FC test. The bench reads the tests from the PoolMath archive,
+    // so when the archive does not have that test yet it is brought up to date first (a top-up, shared with any already running).
+    const estimator = cfg.activeModel ? makeEstimator([cfg.activeModel, cfg.backupModel], triggerAt, {
+        newestArchivedFc: () => archivedFcReadings().reduce((m, x) => Math.max(m, x.ts.getTime()), -Infinity),
+        refreshArchive: sys.poolMath.shareCode ? () => requestPoolMathRefresh() : undefined,
+        warn: msg => logger.warn(msg)
+    }) : undefined;
+    let result = await computeRecommendation(Object.assign(autoSwgProjectionParams(cfg, { swgStartTime: swgStartTime, swgStopTime: swgStopTime }, sunTimes), {
+        shadow: shadow,
+        estimator: estimator,
         away: autoSwgAwayParams(cfg),
         band: autoSwgBandParams(cfg),
         inFlight: inFlight,
-        sunriseTime: sunTimes.sunrise,
-        sunsetTime: sunTimes.sunset,
-        daytimeSharePct: cfg.daytimeLossSharePct,
-        nightBurnRatio: cfg.nightBurnRatio,
-        creditChlorineAdditions: cfg.creditChlorineAdditions,
-        fcAnomalyTolerancePpm: cfg.fcAnomalyTolerancePpm,
-        projectionWeight: cfg.projectionWeight,
-        projectionTaperStartDays: cfg.projectionTaperStartDays,
-        projectionTaperEndDays: cfg.projectionTaperEndDays,
-        overshootPpmPerDay: cfg.overshootPpmPerDay,
-        troughFloor: cfg.protectOvernightLow,
-        burnTempAdjust: cfg.burnTempAdjust,
         saltDrop: saltDrop,
         stormSaltDrop: stormSaltDrop,
         stormSaltSince: lastArchivedFc > 0 ? new Date(lastArchivedFc).toISOString() : undefined,
         storm: storm,
         outages: stormOutages,
-        chlorCycle: autoSwgChlorCycle(cfg),
-    }, undefined, toLocalSwgEntries(readAutoSwgHistory()), refreshAutoSwgArchiveFromPage);
+    }), undefined, toLocalSwgEntries(readAutoSwgHistory()), refreshAutoSwgArchiveFromPage);
     // Away protection ends by itself when an FC reading logged in PoolMath after it was turned on shows up: the test you take when you are back, or any test
     // while you are away. Everything it was holding back (Auto-Apply and the rest) acts again from here, on a fresh reading.
     // When ending Away protection put the Target FC back, this calculation was made against the vacation target: do it again against the target now in force,
@@ -672,7 +666,10 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
         runHoursInPeriod: result.runHoursInPeriod,
         periodDayEquivalents: result.periodDayEquivalents,
         troughAddPpm: result.troughAddPpm,
+        shadow: result.shadow,
+        control: result.control,
     };
+    recordShadow(result.shadow);
     // Check Now still calculates and shows while super chlorinate is on; nothing is applied until it ends.
     if (autoSwgSuperChlorOn()) result.rationale.unshift(`NOTE: ${SUPER_CHLOR_HOLD_NOTE}`);
     updateAutoSwgSuperChlorHold();
@@ -686,6 +683,58 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
 
 // The projected FC points for the Water panel's FC line (see AutoSwgProjection.ts): brought up to date in the background after a calculation and after an
 // apply. It reads no PoolMath page of its own and cannot fail either of them.
+// Everything the burn and the projected FC are worked out from: the settings, the run window and the sunrise and sunset. One place for the live check and
+// for the bench's copy of the calculation (swgAssistProjector), so the copy gets every input the live check does.
+function autoSwgProjectionParams(cfg: typeof sys.autoSwg, win: { swgStartTime: string; swgStopTime: string } = resolveAutoSwgRunWindow(cfg), sunTimes: { sunrise?: string; sunset?: string } = autoSwgSunTimes(cfg.timezone)): AutoSwgParams {
+    return {
+        shareCode: cfg.shareCode,
+        poolName: cfg.poolName || undefined,
+        gallons: cfg.gallons,
+        swgLbsPerDay: cfg.swgLbsPerDay,
+        swgStartTime: win.swgStartTime,
+        swgStopTime: win.swgStopTime,
+        timezone: cfg.timezone,
+        windowDays: cfg.windowDays,
+        targetFc: cfg.effectiveTargetFc,
+        targetPeriodsAbove: cfg.targetPeriodsAbove,
+        targetPeriodsBelow: cfg.targetPeriodsBelow,
+        sunriseTime: sunTimes.sunrise,
+        sunsetTime: sunTimes.sunset,
+        daytimeSharePct: cfg.daytimeLossSharePct,
+        nightBurnRatio: cfg.nightBurnRatio,
+        creditChlorineAdditions: cfg.creditChlorineAdditions,
+        fcAnomalyTolerancePpm: cfg.fcAnomalyTolerancePpm,
+        projectionWeight: cfg.projectionWeight,
+        projectionTaperStartDays: cfg.projectionTaperStartDays,
+        projectionTaperEndDays: cfg.projectionTaperEndDays,
+        overshootPpmPerDay: cfg.overshootPpmPerDay,
+        troughFloor: cfg.protectOvernightLow,
+        burnTempAdjust: cfg.burnTempAdjust,
+        chlorCycle: autoSwgChlorCycle(cfg),
+    };
+}
+
+// SWG Assist's own burn and projected FC at any past moment, for the bench's copy of the calculation (model a): the calculation itself, with the settings,
+// run window and data of a live check (the PoolMath archive, the cached page, SWG Assist's own % changes, the power log, super chlorinate), as of asOf,
+// knowing only the FC tests logged by dataAsOf when it is given. One snapshot of the data per projector; undefined when the calculation cannot be made then.
+export interface SwgAssistProjection { fc: number; burn: number; weight: number; reading: { t: number; fc: number }; }
+export function swgAssistProjector(): (asOf: number, dataAsOf?: number) => Promise<SwgAssistProjection | undefined> {
+    const params = autoSwgProjectionParams(sys.autoSwg);
+    const html = cachedPageHtml(24 * 3600000) || '<html><body></body></html>';
+    const local = toLocalSwgEntries(readAutoSwgHistory());
+    const archive = { fc: archivedFcReadings(), swg: archivedSwgEvents(), cya: archivedCyaReadings(), chlorine: archivedChlorineAdditions(), temp: archivedWaterTemps() };
+    return async (asOf: number, dataAsOf?: number) => {
+        try {
+            const r = await computeRecommendation(Object.assign({}, params, { asOf: new Date(asOf), dataAsOf: typeof dataAsOf === 'number' ? new Date(dataAsOf) : undefined }), html, local, undefined, archive);
+            const t = r.mostRecentFc ? new Date(r.mostRecentFc.ts).getTime() : NaN;
+            if (!isFinite(t)) return undefined;
+            return { fc: r.projectedCurrentFc, burn: r.avgConsumptionPpmPerDay, weight: r.projectionWeight, reading: { t: t, fc: r.mostRecentFc.value } };
+        }
+        catch (err) { return undefined; }
+    };
+}
+setPoolAssistSources({ swgAssistProjector: swgAssistProjector });
+
 function updateAutoSwgProjection() {
     void updateProjectionPoints({ shareCode: sys.autoSwg.shareCode, poolName: sys.autoSwg.poolName, chlorCycle: autoSwgChlorCycle(sys.autoSwg) });
 }
@@ -826,6 +875,7 @@ async function applyAutoSwgRecommendation(isAutoApply: boolean, pctOverride?: nu
             source: 'auto',
             trigger: trigger || (isAutoApply ? undefined : 'reviewed'),
             algorithm: AUTO_SWG_ALGORITHM_VERSION,
+            drivenBy: details.control && details.control.model ? details.control.model : undefined,
             targetOutcome: details.targetRefreshed ? 'kept' : (details.targetDateExtended ? 'new-extended' : 'new'),
             targetStrayPpm: details.targetStrayPpm,
             targetThresholdPpm: details.targetThresholdPpm,
@@ -1301,8 +1351,6 @@ function showAutoSwgArchiveStatus() {
     a.emitEquipmentChange();
 }
 export function registerAutoSwgPoolMath() {
-    // the Model Bench's water balance in the History panel, where this build has one
-    registerBenchHistorySource();
     // The SWG is dead-manned to the Pool circuit: it only has power with its own relay (the schedule SWG Assist follows) AND the Pool on. The pool's logging
     // records each change of that as a power event (from which the cell's 3-hour cycles are counted); other chlorinators keep the default (body on).
     setChlorinatorPowerSource(chlor => {
@@ -1315,7 +1363,7 @@ export function registerAutoSwgPoolMath() {
     onPoolMathUpdated((kind, result) => {
         showAutoSwgArchiveStatus();
         // the Model Bench scores its variants against any new FC test
-        autoSwgBench.onReadings(Date.now()).catch(err => logger.warn(`SWG Assist bench: ${err && err.message}`));
+        poolAssistHost.emit('readings', Date.now());
         // Whatever the mode, PoolMath is read at least once a day by the top-up; a new test ends Away protection.
         if (kind === 'topUp' && typeof result !== 'undefined' && sys.autoSwg.enabled && sys.autoSwg.shareCode) {
             let newest: { value: number; ts: Date } | undefined;
@@ -1364,10 +1412,12 @@ async function runAutoSwgAutoCheck() {
     }
 }
 
-// The Model Bench freezes its variants' fits and refreshes its CYA and acid advice: after the automatic check and after Check Now, Refine, Refresh and Apply,
-// and Apply. It only reads and writes its own files, is not waited for, and skips itself while busy.
+// The Model Bench (the Pool Assist plugin) freezes its variants' fits and refreshes its CYA and acid advice: after the automatic check and after Check Now,
+// Refine, Refresh and Apply, and Apply. It only reads and writes its own files, is not waited for, and skips itself while busy. Nothing happens while the
+// plugin is not loaded.
+// The check works from the time the calculation just made was triggered (SwgAssistTrigger.ts), else from now.
 function benchCheck() {
-    autoSwgBench.onCheck(Date.now()).catch(err => logger.warn(`SWG Assist bench: ${err && err.message}`));
+    poolAssistHost.emit('check', checkTrigger.benchCheckTime());
 }
 
 export class StateRoute {
@@ -1414,6 +1464,15 @@ export class StateRoute {
         armAutoSwgSaltLog();
         // The FC line of the Water panel: the FC tests (from the local PoolMath archive) and the projected FC at each point a calculation was used (see
         // AutoSwgProjection.ts), oldest first. It reads local files only and never contacts PoolMath: GET /state/autoSwg/fc?days=30
+        // The shadow model's records (SwgAssistShadow.ts): GET /state/autoSwg/shadow?days=30. Each check's % with the chosen model beside the % applied.
+        app.get('/state/autoSwg/shadow', (req, res, next) => {
+            try {
+                let days = parseInt(req.query.days as string, 10);
+                if (isNaN(days) || days < 1 || days > SHADOW_KEEP_DAYS) days = 30;
+                return res.status(200).send({ model: sys.autoSwg.shadowModel, maxAgeHours: SHADOW_MAX_AGE_MS / 3600000, records: readShadow(days) });
+            }
+            catch (err) { next(err); }
+        });
         app.get('/state/autoSwg/fc', (req, res, next) => {
             try {
                 if (!sys.autoSwg.shareCode) return res.status(404).send({ error: 'SWG Assist is not configured.' });
@@ -1426,6 +1485,7 @@ export class StateRoute {
                 const history = readAutoSwgHistory();
                 const steps = buildSteps(history, { enabled: cfg.enabled, controlMode: cfg.controlMode, fcLow: cfg.fcLow, fcHigh: cfg.fcHigh, targetFc: cfg.targetFc, awayEnabled: cfg.awayEnabled, awayTargetFc: cfg.awayTargetFc },
                     from, Date.now(), rangeSince(history, cfg.controlModeSince));
+                // the projection log is the line of whatever drove each run: the built-in calculation or the active model (AutoSwgProjection.ts modelPoints)
                 return res.status(200).send({ units: 'ppm', days: days, tests: tests, projection: projectionLog.read(days), steps: steps });
             }
             catch (err) { next(err); }
@@ -2157,61 +2217,10 @@ export class StateRoute {
                 next(err);
             }
         });
-        // SWG Assist Model Bench (controller/AutoSwgBench.ts): the scoreboard of the projection models, their scores (?days=, ?format=csv), a replay
-        // over the past (?since= ISO date or days), and the closed-loop simulator (?rhythm=twiceWeekly|weekly|real&seeds=&days=&runWindow=sun|sunOffset).
-        // Reads the logs and writes only the bench's own files; it never changes the SWG %.
-        app.get('/state/autoSwg/bench', (req, res, next) => {
-            try { return res.status(200).send(autoSwgBench.scoreboard()); } catch (err) { next(err); }
-        });
-        app.get('/state/autoSwg/bench/scores', (req, res, next) => {
-            try {
-                const days = Math.max(1, Math.min(548, parseInt(req.query.days as string, 10) || 90));
-                if (req.query.format === 'csv') { res.setHeader('Content-Type', 'text/csv'); res.setHeader('Content-Disposition', 'attachment; filename="autoSwgBenchScores.csv"'); return res.status(200).send(autoSwgBench.scoresCsv(days)); }
-                return res.status(200).send(autoSwgBench.scores(days));
-            } catch (err) { next(err); }
-        });
-        app.post('/state/autoSwg/bench/replay', (req, res, next) => {
-            try {
-                const q = (req.query.since as string) || '';
-                let since = /^\d+$/.test(q) ? Date.now() - parseInt(q, 10) * 86400000 : new Date(q).getTime();
-                if (!isFinite(since)) since = Date.now() - 120 * 86400000;
-                void autoSwgBench.replay(since);
-                return res.status(202).send({ started: true, since: new Date(since).toISOString() });
-            } catch (err) { next(err); }
-        });
-        app.post('/state/autoSwg/bench/simulate', (req, res, next) => {
-            try {
-                const q: any = req.query;
-                void autoSwgBench.simulate({ rhythm: q.rhythm, seeds: parseInt(q.seeds, 10), days: parseInt(q.days, 10), runWindow: q.runWindow === 'sunOffset' ? 'sunOffset' : q.runWindow === 'sun' ? 'sun' : undefined });
-                return res.status(202).send(autoSwgBench.simStatus());
-            } catch (err) { next(err); }
-        });
-        app.get('/state/autoSwg/bench/sim', (req, res, next) => {
-            try { return res.status(200).send(autoSwgBench.simStatus()); } catch (err) { next(err); }
-        });
-        // The bench's CYA path as known now (every 6 hours over ?days=, default 120), its tests, the additions, the rain k and the CYA test advice.
-        app.get('/state/autoSwg/bench/cya', (req, res, next) => {
-            try { return res.status(200).send(autoSwgBench.cyaReport(Number(req.query.days) || 120)); } catch (err) { next(err); }
-        });
-        // The bench's water balance: pH and CSI projections, the fits and scores, the acid advice and the dose checks (advisory only).
-        app.get('/state/autoSwg/bench/chem', (req, res, next) => {
-            try { return res.status(200).send(autoSwgBench.chemReport(Number(req.query.days) || 120)); } catch (err) { next(err); }
-        });
-        // The pool's water level and concentration (rain, evaporation, the local water log, spills; the level ahead from the saved forecast), ?days=.
-        app.get('/state/autoSwg/bench/water', (req, res, next) => {
-            try { return res.status(200).send(autoSwgBench.waterReport(Number(req.query.days) || 30)); } catch (err) { next(err); }
-        });
-        // The local water log, until PoolMath can log water changes: POST { t (ISO or ms), kind 'add' | 'remove', inches, note }; DELETE by id.
-        app.post('/state/autoSwg/bench/water', (req, res, next) => {
-            try {
-                const e = autoSwgBench.addWater(req.body);
-                if (!e) return res.status(400).send({ error: 'Give t, kind (add or remove) and inches (above 0, at most 60).' });
-                return res.status(200).send(e);
-            } catch (err) { next(err); }
-        });
-        app.delete('/state/autoSwg/bench/water/:id', (req, res, next) => {
-            try { return autoSwgBench.removeWater(req.params.id) ? res.status(200).send({ removed: req.params.id }) : res.status(404).send({ error: 'No such entry.' }); } catch (err) { next(err); }
-        });
+        // SWG Assist Model Bench: its routes are the Pool Assist plugin's (packages/pool-assist/src/index.ts lists them), served through the plugin host
+        // (controller/plugins/PoolAssist.ts): 503 while the plugin is not loaded. GET /app/plugins/pool-assist is its status; POST .../reload reloads it.
+        app.use('/state/autoSwg/bench', poolAssistHost.dispatcher('/state/autoSwg/bench'));
+        initPoolAssistRoutes(app);
         // How well the algorithm's projections have matched the FC readings actually measured (see
         // buildProjectionAccuracy). Reads the PoolMath share page once; ?days= sets how far back (default 120).
         app.get('/state/autoSwg/projectionAccuracy', async (req, res, next) => {
