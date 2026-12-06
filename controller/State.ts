@@ -154,6 +154,7 @@ export class State implements IState {
             _state.virtualCircuits = this.virtualCircuits.getExtended();
             _state.covers = this.covers.getExtended();
             _state.filters = this.filters.getExtended();
+            _state.modbusSensors = this.modbusSensors.getExtended();
             _state.schedules = this.schedules.getExtended();
             _state.chemControllers = this.chemControllers.getExtended();
             _state.chemDosers = this.chemDosers.getExtended();
@@ -279,6 +280,9 @@ export class State implements IState {
         for (let i = 0; i < state.filters.length; i++) {
             state.filters.getItemByIndex(i).hasChanged = true;
         }
+        for (let i = 0; i < state.modbusSensors.length; i++) {
+            state.modbusSensors.getItemByIndex(i).hasChanged = true;
+        }
         for (let i = 0; i < state.schedules.length; i++) {
             state.schedules.getItemByIndex(i).hasChanged = true;
         }
@@ -397,6 +401,7 @@ export class State implements IState {
         EqStateCollection.removeNullIds(sdata.chemControllers);
         EqStateCollection.removeNullIds(sdata.chemDosers);
         EqStateCollection.removeNullIds(sdata.filters);
+        EqStateCollection.removeNullIds(sdata.modbusSensors);
         // Initialize the schedules.
         if (typeof sdata.schedules !== 'undefined') {
             let nowMs = new Date().getTime();
@@ -487,6 +492,7 @@ export class State implements IState {
         this.chemDosers = new ChemDoserStateCollection(this.data, 'chemDosers');
         this.covers = new CoverStateCollection(this.data, 'covers');
         this.filters = new FilterStateCollection(this.data, 'filters');
+        this.modbusSensors = new ModbusSensorStateCollection(this.data, 'modbusSensors');
         this.comms = new CommsState();
         this.heliotrope = new Heliotrope();
         // The clock only emits 'change' when the minute moves, so seed the heliotrope now or the
@@ -722,6 +728,7 @@ export class State implements IState {
     public virtualCircuits: VirtualCircuitStateCollection;
     public covers: CoverStateCollection;
     public filters: FilterStateCollection;
+    public modbusSensors: ModbusSensorStateCollection;
     public chemControllers: ChemControllerStateCollection;
     public chemDosers: ChemDoserStateCollection;
     public comms: CommsState;
@@ -4551,5 +4558,57 @@ export class FilterState extends EqState {
         let dp = filter.dirtyPressure || 1;
         this.cleanPercentage = (cp - dp != 0) ? Math.round(Math.max(0, (1 - (this.refPressure - cp) / (dp - cp)) * 100) * 100)/100 : 0;
     }
+}
+export class ModbusSensorStateCollection extends EqStateCollection<ModbusSensorState> {
+    public createItem(data: any): ModbusSensorState { return new ModbusSensorState(data); }
+}
+// The latest reading of a Modbus sensor (controller/modbusSensors), emitted as 'modbusSensor'.
+export class ModbusSensorState extends EqState {
+    public dataName: string = 'modbusSensor';
+    public get id(): number { return this.data.id; }
+    public set id(val: number) { this.data.id = val; }
+    public get name(): string { return this.data.name; }
+    public set name(val: string) { this.setDataVal('name', val); }
+    public get type(): string { return this.data.type; }
+    public set type(val: string) { this.setDataVal('type', val); }
+    public get units(): string { return this.data.units; }
+    public set units(val: string) { this.setDataVal('units', val); }
+    // The reading (UV in W/m2; the level against the mark in the sensor's units) and when it was taken.
+    public get value(): number { return this.data.value; }
+    public set value(val: number) { this.setDataVal('value', val); }
+    public get lastRead(): number { return this.data.lastRead; }
+    public set lastRead(val: number) { this.setDataVal('lastRead', val); }
+    public get fault(): boolean { return utils.makeBool(this.data.fault); }
+    public set fault(val: boolean) { this.setDataVal('fault', val); }
+    public get faultText(): string { return this.data.faultText; }
+    public set faultText(val: string) { this.setDataVal('faultText', val); }
+    public get okCount(): number { return this.data.okCount || 0; }
+    public set okCount(val: number) { this.setDataVal('okCount', val, false); }
+    public get errorCount(): number { return this.data.errorCount || 0; }
+    public set errorCount(val: number) { this.setDataVal('errorCount', val); }
+    public get consecutiveFailures(): number { return this.data.consecutiveFailures || 0; }
+    public set consecutiveFailures(val: number) { this.setDataVal('consecutiveFailures', val); }
+    // UV: the mean over the last avgMinutes.
+    public get avg(): number { return this.data.avg; }
+    public set avg(val: number) { this.setDataVal('avg', val); }
+    public get avgMinutes(): number { return this.data.avgMinutes; }
+    public set avgMinutes(val: number) { this.setDataVal('avgMinutes', val); }
+    // Level: the raw distance, the sensor's temperature, the equipment signature and whether it has held for the settle time.
+    public get distanceMm(): number { return this.data.distanceMm; }
+    public set distanceMm(val: number) { this.setDataVal('distanceMm', val); }
+    public get temp(): number { return this.data.temp; }
+    public set temp(val: number) { this.setDataVal('temp', val); }
+    public get signature(): string { return this.data.signature; }
+    public set signature(val: string) { this.setDataVal('signature', val); }
+    public get settled(): boolean { return utils.makeBool(this.data.settled); }
+    public set settled(val: boolean) { this.setDataVal('settled', val); }
+    // Level: the reading corrected to the reference signature (undefined until that signature's offset is known).
+    public get refValue(): number { return this.data.refValue; }
+    public set refValue(val: number) { this.setDataVal('refValue', val); }
+    // Level: the last scheduled reading (an object accessor), and whether one is being taken.
+    public get lastSession(): any { return this.data.lastSession; }
+    public set lastSession(val: any) { this.setDataVal('lastSession', val); }
+    public get sessionActive(): boolean { return utils.makeBool(this.data.sessionActive); }
+    public set sessionActive(val: boolean) { this.setDataVal('sessionActive', val); }
 }
 export var state = new State();

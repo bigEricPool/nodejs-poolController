@@ -54,7 +54,8 @@ import {
     Interval, intervalsFrom, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
     ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, swgPlanAt, plainPath, VARIANT_TAGS, warmSun
 } from './AutoSwgBenchModel';
-import { balanceFactor, meanDepthInches, normalizeWaterSettings, WaterBalance, WaterCalibration, waterCalibration, waterLog, WaterSettings } from './AutoSwgBenchWater';
+import { balanceFactor, gateSensorLevels, meanDepthInches, normalizeWaterSettings, sensorLevelEvents, WaterBalance, WaterCalibration, waterCalibration, WaterEvent, waterLog, WaterSettings } from './AutoSwgBenchWater';
+import { levelSource } from './sources';
 import { forecastFor, waterTempBefore } from './AutoSwgBenchForecast';
 import {
     CyaAddition, CyaAdvice, cyaAdvice, CyaPath, cyaPath, CyaSettings, defaultRainK, DriftCheck, modelDrift, normalizeCyaSettings, pathSamples, pathVsTests, polygonArea,
@@ -93,11 +94,14 @@ const mergeSwgEntries = (own: SwgEntry[], others: SwgEntry[]) => host().shared.m
 const pctAtFromHours = (hours: ChlorinatorOutputHour[]) => host().shared.pctAtFromHours(hours);
 const saltHistory = { daily: (days: number) => { const s = saltSource(); return s ? s.daily(days) || [] : []; } };
 const waterEvents = () => { const w = waterLogSource(); return w ? w.list() || [] : []; };
+// njsPC's level sensor: its daily levels (one a local day) as far back as the long rows can reach; none when there is no sensor or it fails.
+const sensorDailyLevels = (now: number) => { const l = levelSource(); if (!l) return []; try { return l.daily(now - 2 * LONG_DAYS_MS, now) || []; } catch (err) { return []; } };
 const forecastAt = (t: number) => { const f = forecastSource(); return f ? f.at(t) : undefined; };
 
 const KEEP_MS = 548 * DAY_MS;          // 18 months
 const SCORE_DAYS = 60;                 // how far back onReadings looks for tests not scored yet
 const LONG_DAYS = 400;                 // the CYA path starts at the oldest CYA test this far back (see longRows)
+const LONG_DAYS_MS = LONG_DAYS * DAY_MS;
 
 // ---------------------------------------------------------------- input sources
 
@@ -489,7 +493,7 @@ class AutoSwgBench {
 
     // The CYA tests, the stabilizer and salt additions, PoolMath's water temperatures, and the path as known at any moment, on the long rows (one path
     // builder for every caller). The path at a moment is kept for the life of these inputs.
-    public cyaInputs(gallons: number, now: number = Date.now()): { cya: CyaTest[]; cyaAdds: CyaAddition[]; saltAdds: CyaAddition[]; waterTemps: WaterTemp[]; pathAt: (asOf: number) => CyaPath; rows: BenchHour[] } {
+    public cyaInputs(gallons: number, now: number = Date.now()): { cya: CyaTest[]; cyaAdds: CyaAddition[]; saltAdds: CyaAddition[]; waterTemps: WaterTemp[]; pathAt: (asOf: number) => CyaPath; rows: BenchHour[]; water?: any } {
         const long = this.longRows(now);
         const cya = archivedCyaReadings().map(r => ({ t: r.ts.getTime(), ppm: r.value })).filter(c => c.t >= long.from);
         const cyaAdds: CyaAddition[] = archivedStabilizerAdditions(gallons || undefined).map(a => ({ t: a.ts.getTime(), ppm: a.ppm })).filter(a => a.ppm > 0);
@@ -503,6 +507,11 @@ class AutoSwgBench {
             let cal: WaterCalibration | undefined;
             const temps = waterTemps.filter(x => isFinite(x.f)).sort((a, b) => a.t - b.t);
             water.calibration = () => cal || (cal = waterCalibration(long.rows, water.depth, waterTempLookup(temps)));
+            // the level sensor's daily levels: one dropped when it is far from the level the balance had reached (see gateSensorLevels)
+            if (water.sensorEvents.length) {
+                const g = gateSensorLevels(long.rows, water.depth, water.settings, water.events, { waterTempAt: waterTempLookup(temps), spillInches: water.spillInches });
+                water.events = g.events; water.sensorDropped = g.dropped;
+            }
         }
         const memo = new Map<number, CyaPath>();
         const pathAt = (asOf: number): CyaPath => {
@@ -510,14 +519,17 @@ class AutoSwgBench {
             if (!p) { p = cyaPath(cya, cyaAdds, long.rows, settings.cya, asOf, { saltAdds: saltAdds, defaultK: defaultK, waterTemps: waterTemps, water: water }); memo.set(asOf, p); }
             return p;
         };
-        return { cya: cya, cyaAdds: cyaAdds, saltAdds: saltAdds, waterTemps: waterTemps, pathAt: pathAt, rows: long.rows };
+        return { cya: cya, cyaAdds: cyaAdds, saltAdds: saltAdds, waterTemps: waterTemps, pathAt: pathAt, rows: long.rows, water: water };
     }
     // The water balance's inputs: the pool's mean depth (gallons over the outline's area), the settings, the local water log, the deck as the spill level.
     private waterOptions(gallons: number) {
         const s = this.getSettings();
         const depth = meanDepthInches(gallons, polygonArea(s.geometry.outline));
         if (!(depth > 0)) return undefined;
-        return { depth: depth, settings: s.water, events: waterEvents(), spillInches: s.geometry.deckToWaterIn };
+        // your water log, with the level sensor's daily levels beside it (never written to the log; your own level reading wins on its day)
+        const own: WaterEvent[] = waterEvents(), now = Date.now();
+        const sensorEvents = sensorLevelEvents(sensorDailyLevels(now), own, s.water, now, localDate);
+        return { depth: depth, settings: s.water, events: sensorEvents.length ? own.concat(sensorEvents).sort((a, b) => a.t - b.t) : own, sensorEvents: sensorEvents, sensorDropped: [] as { t: number; level: number; predicted: number }[], spillInches: s.geometry.deckToWaterIn };
     }
     private maxFitDays(): number { return Math.max(30, ...this.getSettings().variants.map(v => Math.max(v.fitDays || 0, v.windowDays || 0) + 2)); }
 
@@ -1411,9 +1423,16 @@ class AutoSwgBench {
             evapScale: round(ws.evapScale, 2), rainFactor: round(typeof ws.rainFactor === 'number' ? ws.rainFactor : 1, 2), fitFromLevels: this.getSettings().water.fitFromLevels !== false,
             fittedEvapScale: wf && typeof wf.evapScale === 'number' ? round(wf.evapScale, 2) : undefined, dryStretches: wf ? wf.dry : 0,
             fittedRainFactor: wf && typeof wf.rainFactor === 'number' ? round(wf.rainFactor, 2) : undefined, wetStretches: wf ? wf.wet : 0,
-            pairs: wf ? wf.pairs.map(x => ({ t1: iso(x.t1), t2: iso(x.t2), change: round(x.change), net: round(x.net), rain: round(x.rain), evap: round(x.evap), kind: x.kind })) : []
+            pairs: wf ? wf.pairs.map(x => ({ t1: iso(x.t1), t2: iso(x.t2), change: round(x.change), net: round(x.net), rain: round(x.rain), evap: round(x.evap), kind: x.kind })) : [],
+            sensorDropped: inp.water && inp.water.sensorDropped ? inp.water.sensorDropped.length : 0
         };
-        const base: any = { settings: this.getSettings().water, inUse: fit, depth: w ? round(w.depth, 1) : undefined, spillInches: w ? w.spillInches : undefined, log: waterEvents().map(e => Object.assign({}, e, { t: iso(e.t) })), forecast: (() => { const f = forecastSource(); return f ? f.status() : { snapshots: 0, error: 'the forecast is not available' }; })() };
+        // the level sensor's daily levels: kept apart from `log` (they are not in the water log and cannot be deleted from it)
+        const wsx = inp.water;
+        const sensorLevels = wsx && wsx.sensorEvents && wsx.sensorEvents.length ? {
+            used: (wsx.events as WaterEvent[]).filter(e => e.source === 'sensor').map(e => ({ t: iso(e.t), level: e.level, n: e.n, spreadIn: e.spreadIn, sig: e.sig, noFit: e.noFit || undefined })),
+            dropped: (wsx.sensorDropped || []).map((x: any) => ({ t: iso(x.t), level: x.level, predicted: x.predicted }))
+        } : undefined;
+        const base: any = { settings: this.getSettings().water, inUse: fit, sensorLevels: sensorLevels, depth: w ? round(w.depth, 1) : undefined, spillInches: w ? w.spillInches : undefined, log: waterEvents().map(e => Object.assign({}, e, { t: iso(e.t) })), forecast: (() => { const f = forecastSource(); return f ? f.status() : { snapshots: 0, error: 'the forecast is not available' }; })() };
         if (!bal || !bal.t.length) return Object.assign(base, { note: 'No water balance: the pool needs gallons (SWG Assist settings) and an outline (bench geometry).' });
         const n = bal.t.length, from = now - d * DAY_MS;
         const byDay = new Map<string, { rain: number; rainIn: number; evap: number; spilled: number }>();
@@ -1456,6 +1475,7 @@ class AutoSwgBench {
         return Object.assign(base, {
             levelNow: round(levelNow),
             levelFrom: typeof bal.anchoredAt === 'number' ? 'mark' : 'rows', levelAnchoredAt: typeof bal.anchoredAt === 'number' ? iso(bal.anchoredAt) : undefined,
+            levelAnchoredBy: typeof bal.anchoredAt === 'number' ? bal.anchoredBy : undefined,
             levelNote: typeof bal.anchoredAt === 'number'
                 ? 'inches against your level mark, from the level reading of ' + iso(bal.anchoredAt) + ' on (reset at each reading); the mark counts as the normal level the deck distance is measured from; logged water removed lowers it, unlogged removal leaves it high'
                 : 'inches against the level at the start of the rows (log a level reading to measure against your mark); logged water removed lowers it, unlogged removal leaves it high',

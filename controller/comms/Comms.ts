@@ -1395,6 +1395,7 @@ export class RS485Port {
         this._inBytes.unshift(...msg.header.slice(1)); // Trim off the first byte from the header.  This means it won't find 16,2 or start with a 165. The
         // algorithm looks for the header bytes to determine the protocol so the rewind shouldn't include the 16 in 16,2 otherwise it will just keep rewinding.
         this._msg = msg = new Inbound();
+        msg.portId = this.portId; // known before the header is read, so a header test can depend on the port
         ndx = msg.readPacket(this._inBytes);
         if (msg.isComplete) { ndx = this.processCompletedMessage(msg, ndx); }
         return ndx;
@@ -1408,6 +1409,7 @@ export class RS485Port {
             do {
                 if (typeof (msg) === 'undefined' || msg === null || msg.isComplete || !msg.isValid) {
                     this._msg = msg = new Inbound();
+                    msg.portId = this.portId; // known before the header is read, so a header test can depend on the port
                     ndx = msg.readPacket(this._inBytes);
                 }
                 else ndx = msg.mergeBytes(this._inBytes);

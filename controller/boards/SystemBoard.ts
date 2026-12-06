@@ -25,6 +25,7 @@ import { EquipmentNotFoundError, InvalidEquipmentDataError, InvalidEquipmentIdEr
 import { ncp } from "../nixie/Nixie";
 import { HeaterState, BodyTempState, ChemControllerState, ChemDoserState, ChlorinatorState, CircuitGroupState, FilterState, ICircuitGroupState, ICircuitState, LightGroupState, ScheduleState, state, TemperatureState, ValveState, VirtualCircuitState } from '../State';
 import { RestoreResults } from '../../web/Server';
+import { modbusSensors } from '../modbusSensors/ModbusSensors';
 import { setTimeout } from 'timers/promises';
 import { setTimeout as setTimeoutSync } from 'timers';
 import { solarReturnSensor } from '../solar/SolarSettings';
@@ -1133,6 +1134,7 @@ export class SystemCommands extends BoardCommands {
             await sys.board.chlorinator.restore(rest, ctx, res);
             await sys.board.chemControllers.restore(rest, ctx, res);
             await sys.board.schedules.restore(rest, ctx, res);
+            if (ctx.modbusSensors) await modbusSensors.restore(rest, ctx, res);
             state.cleanupState();
             return res;
             //await sys.board.covers.restore(rest, ctx);
@@ -1169,6 +1171,7 @@ export class SystemCommands extends BoardCommands {
                 ctx.chemControllers = await sys.board.chemControllers.validateRestore(rest);
                 ctx.filters = await sys.board.filters.validateRestore(rest);
                 ctx.schedules = await sys.board.schedules.validateRestore(rest);
+                ctx.modbusSensors = modbusSensors.validateRestore(rest);
             }
             else ctx.board.errors.push(`Panel Types do not match cannot restore backup from ${sys.controllerType} to ${rest.poolConfig.controllerType}`);
             return ctx;

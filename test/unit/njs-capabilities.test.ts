@@ -33,7 +33,7 @@ describe("njsPC's own capabilities", () => {
     it('registers the sources, the built-in projection and SWG Assist', () => {
         const r = new CapabilityRegistry(0);
         registerNjsCapabilities(r);
-        expect(r.list().map(s => s.id)).toEqual(['source.chlorinator.log', 'source.location', 'source.poolmath.log', 'source.pump.hours', 'source.salt.daily', 'source.solarTemp.hours',
+        expect(r.list().map(s => s.id)).toEqual(['source.chlorinator.log', 'source.level.daily', 'source.location', 'source.poolmath.log', 'source.pump.hours', 'source.salt.daily', 'source.solarTemp.hours',
             'source.swg.history', 'source.waterTemp.hours', 'source.weather.hours', 'model.fc.swgAssist', 'controller.swg.assist']);
         expect(r.list().every(s => s.owner === NJSPC_OWNER)).toBe(true);
     });
@@ -45,14 +45,17 @@ describe("njsPC's own capabilities", () => {
         expect(r.status('source.location')!.reason).toBe('no location in General settings');
         expect(r.status('model.fc.swgAssist')!.reason).toMatch(/^needs source.poolmath.log/);
         expect(r.status('source.swg.history')!.available).toBe(true);
+        expect(r.status('source.level.daily')!.reason).toBe('this build has no level sensor support');
     });
     it('a full setup makes them available, read at each query', () => {
         const r = new CapabilityRegistry(0);
         registerNjsCapabilities(r);
         setup.autoSwg.shareCode = 'abc'; m.chlorId = 1; setup.general.location = { latitude: 28.5, longitude: -81.4 };
-        setPoolAssistSources({ weatherHours: () => [{ t: 1 }], waterTempHours: () => [], pumpHours: () => [], sensorHours: () => [] });
+        setPoolAssistSources({ weatherHours: () => [{ t: 1 }], waterTempHours: () => [], pumpHours: () => [], sensorHours: () => [],
+            levelReady: () => true, levelDaily: () => [{ t: 2, level: -0.4 }], levelHours: () => [] });
         expect(r.list().filter(s => !s.available).map(s => s.id)).toEqual([]);
         expect(r.get('source.weather.hours', '1.0').hours(0, 1)).toEqual([{ t: 1 }]);
+        expect(r.get('source.level.daily', '1.0').daily(0, 3)).toEqual([{ t: 2, level: -0.4 }]);
         setup.autoSwg.enabled = false;
         expect(r.status('controller.swg.assist')!.reason).toBe('SWG Assist is off');
     });

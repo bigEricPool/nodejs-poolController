@@ -31,6 +31,8 @@ export interface SaltSource { daily(days: number): { date: string; median: numbe
 export interface SwgHistorySource { records(): any[]; toLocal(records: any[]): LocalSwgEntry[]; }
 export interface BuiltInProjection { points(days: number): ProjectionPoint[]; }
 export interface WaterLogSource { list(): any[]; }
+// njsPC's level sensor: one scheduled reading per local day against the mark (see AutoSwgBenchWater.ts SensorLevel), and its hourly medians.
+export interface LevelSource { daily(from: number, to: number): any[]; hours?(from: number, to: number): any[]; }
 export interface ForecastSource { at(asOf: number): any; latest(): any; status(): any; refresh(lat: number | undefined, lon: number | undefined, now: number): Promise<void>; }
 
 // A capability's implementation from the registry, or the stand-in when the host has no registry.
@@ -67,12 +69,14 @@ export const FORECAST_IMPL: ForecastSource = {
     refresh: (lat: number | undefined, lon: number | undefined, now: number) => benchForecastLog.refresh(lat, lon, now)
 };
 export const waterLogSource = () => viaRegistry<WaterLogSource>('source.waterLog', () => WATER_LOG_IMPL);
+// Only through the registry: a host without one has no level sensor.
+export const levelSource = () => viaRegistry<LevelSource>('source.level.daily', () => undefined);
 export const forecastSource = () => viaRegistry<ForecastSource>('source.weather.forecast', () => FORECAST_IMPL);
 
 // Which sources are available now, for the scoreboard's coverage note.
 export function sourcesAvailable(): { [id: string]: boolean } {
     return {
         poolMath: !!poolMathSource(), chlorinator: !!chlorinatorSource(), weather: !!weatherSource(), waterTemp: !!waterTempSource(), pump: !!pumpSource(), solarTemp: !!solarTempSource(),
-        salt: !!saltSource(), forecast: !!forecastSource(), waterLog: !!waterLogSource()
+        salt: !!saltSource(), forecast: !!forecastSource(), waterLog: !!waterLogSource(), level: !!levelSource()
     };
 }
