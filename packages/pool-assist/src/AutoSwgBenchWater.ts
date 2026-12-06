@@ -37,6 +37,7 @@ export interface WaterSettings {
     rainFactor?: number;        // times the gauge's rain that reaches the pool (1; more when the deck or a roof drains into it)
     fitFromLevels?: boolean;    // use evapScale and rainFactor fitted from the level readings when there are enough (true)
     spillInches?: number;       // inches above the normal level where water goes over the edge (not set: the geometry's deck-to-water)
+    skimmerTopIn?: number;      // the top of the skimmer opening against your level mark (inches, + above): above it the skimmer stops skimming
 }
 export const DEFAULT_WATER_SETTINGS: WaterSettings = { evapScale: 1, rainFactor: 1, fitFromLevels: true };
 export const EVAP_SCALE_MAX = 3, RAIN_FACTOR_MIN = 0.5, RAIN_FACTOR_MAX = 3;
@@ -46,6 +47,7 @@ export function normalizeWaterSettings(raw: any): WaterSettings {
     if (raw && raw.rainFactor !== undefined && raw.rainFactor !== null && raw.rainFactor !== '' && isFinite(Number(raw.rainFactor))) s.rainFactor = Math.max(RAIN_FACTOR_MIN, Math.min(RAIN_FACTOR_MAX, Number(raw.rainFactor)));
     if (raw && typeof raw.fitFromLevels === 'boolean') s.fitFromLevels = raw.fitFromLevels;
     if (raw && raw.spillInches !== undefined && raw.spillInches !== null && raw.spillInches !== '' && isFinite(Number(raw.spillInches))) s.spillInches = Math.max(0, Math.min(36, Number(raw.spillInches)));
+    if (raw && raw.skimmerTopIn !== undefined && raw.skimmerTopIn !== null && raw.skimmerTopIn !== '' && isFinite(Number(raw.skimmerTopIn))) s.skimmerTopIn = Math.max(-36, Math.min(36, Number(raw.skimmerTopIn)));
     return s;
 }
 
@@ -217,6 +219,7 @@ export function effectiveWaterSettings(entered: WaterSettings, fit?: WaterFit): 
 // ---------------------------------------------------------------- the local water log (until PoolMath can log water changes)
 
 const LOG_FILE = 'waterLog.json';
+export const WATER_FUTURE_MS = 10 * 60000;   // a new entry may be at most this far ahead of now (clocks a little apart)
 function logPath(): string { return dataFile(LOG_FILE); }
 export function normalizeWaterEvent(raw: any): WaterEvent | undefined {
     if (!raw) return undefined;
@@ -257,10 +260,12 @@ export class WaterLog {
         fs.renameSync(`${file}.tmp`, file);
         this.cache = list.slice().sort((a, b) => a.t - b.t);
     }
-    // Adds an entry ({ t, kind 'add' | 'remove', inches, note }); returns it, or undefined when it is not valid.
-    public add(raw: any): WaterEvent | undefined {
+    // Adds an entry ({ t, kind 'add' | 'remove', inches, note } or { t, kind 'level', level, note }); returns it, or undefined when it is not
+    // valid. An entry more than WATER_FUTURE_MS ahead of now is refused: it is a slip (PM for AM, the wrong day), and the balance would ignore it
+    // until then (2026-12-06: a level reading went in for 10 PM at 10:45 AM).
+    public add(raw: any, now: number = Date.now()): WaterEvent | undefined {
         const e = normalizeWaterEvent(Object.assign({}, raw, { id: undefined }));
-        if (!e) return undefined;
+        if (!e || e.t > now + WATER_FUTURE_MS) return undefined;
         this.write(this.list().concat([e]));
         return e;
     }
