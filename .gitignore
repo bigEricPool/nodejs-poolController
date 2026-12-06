@@ -47,5 +47,6 @@ web/bindings/custom/
 agent_briefs.md
 memories/
 .snowflake
-test/integration/reports/# deployed plugin bundles (built in packages/, copied in over ssh)
+test/integration/reports/
+# deployed plugin bundles (built in packages/, copied in over ssh)
 /plugins/
