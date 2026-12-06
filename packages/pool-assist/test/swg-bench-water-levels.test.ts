@@ -39,12 +39,35 @@ describe('level readings in the water log', () => {
         expect(normalizeWaterEvent({ t: day(1), kind: 'level', level: 40 })).toBeUndefined();
         expect(normalizeWaterEvent({ t: day(1), kind: 'level', level: 1 })!.inches).toBeUndefined();
     });
-    it('change nothing in the balance', () => {
+    // 2026-12-06: the level ran from the first row, a year back, and a rain factor of 1.18 moved it 1.9 in; it now restarts at each reading
+    it('reset the level to the reading, against the mark, and the changes after it count from there', () => {
         const r = rows(3, { 1: 1 });
         const a = waterBalance(r, D, normalizeWaterSettings({}), []);
         const b = waterBalance(r, D, normalizeWaterSettings({}), [{ t: day(1), kind: 'level', level: 3 }]);
-        expect(b.level[b.level.length - 1]).toBeCloseTo(a.level[a.level.length - 1], 9);
-        expect(b.logConc[b.logConc.length - 1]).toBeCloseTo(a.logConc[a.logConc.length - 1], 9);
+        const i1 = b.t.indexOf(day(1)), last = b.level.length - 1;
+        expect(b.level[i1]).toBe(3);
+        expect(b.anchoredAt).toBe(day(1));
+        expect(a.anchoredAt).toBeUndefined();
+        expect(b.level[last] - b.level[i1]).toBeCloseTo(a.level[last] - a.level[i1], 2);
+        // the concentration hardly moves (the volume the rain mixes into is 3 in deeper)
+        expect(b.logConc[last]).toBeCloseTo(a.logConc[last], 2);
+    });
+    it('keep the level from drifting with the rain factor before the reading', () => {
+        const r = rows(20, { 2: 3, 4: 2 });
+        const lv: WaterEvent[] = [{ t: day(10), kind: 'level', level: 0.5 }];
+        const one = waterBalance(r, D, { evapScale: 1, rainFactor: 1 }, lv, { spillInches: 5 });
+        const more = waterBalance(r, D, { evapScale: 1, rainFactor: 1.5 }, lv, { spillInches: 5 });
+        const i = one.t.indexOf(day(10));
+        expect(more.level[i - 1]).toBeGreaterThan(one.level[i - 1] + 1);     // before the reading the rain factor moves it
+        expect(more.level[one.level.length - 1]).toBeCloseTo(one.level[one.level.length - 1], 9);   // no rain after: the same from the reading on
+    });
+    it('take water removed just before the reading as already in the reading, and water removed after it off the reading', () => {
+        const r = rows(3);
+        const ev: WaterEvent[] = [{ t: day(1) - 5 * 60000, kind: 'remove', inches: 1 }, { t: day(1), kind: 'level', level: 0 }, { t: day(1) + 9 * HOUR_MS, kind: 'remove', inches: 0.75 }];
+        const b = waterBalance(r, D, { evapScale: 0, rainFactor: 1 }, ev);
+        expect(b.level[b.t.indexOf(day(1))]).toBe(0);
+        expect(b.level[b.level.length - 1]).toBeCloseTo(-0.75, 9);
+        expect(b.events.map(e => e.kind)).toEqual(['remove', 'remove']);
     });
 });
 
