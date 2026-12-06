@@ -44,6 +44,7 @@ import { IntelliValveStateMessage } from "./status/IntelliValveStateMessage";
 import { IntelliChemStateMessage } from "./status/IntelliChemStateMessage";
 import { RegalModbusStateMessage } from "./status/RegalModbusStateMessage";
 import { NeptuneModbusStateMessage } from "./status/NeptuneModbusStateMessage";
+import { ModbusSensorStateMessage } from "./status/ModbusSensorStateMessage";
 import { OutboundMessageError } from "../../Errors";
 import { conn } from "../Comms"
 import extend = require("extend");
@@ -66,6 +67,7 @@ export enum Protocol {
     Unidentified = 'unidentified',
     RegalModbus = 'regalmodbus',
     NeptuneModbus = 'neptunemodbus',
+    ModbusSensor = 'modbussensor',
     Jandy = 'jandy'
 }
 export class Message {
@@ -141,7 +143,7 @@ export class Message {
             else if (this.protocol === Protocol.RegalModbus) {
                 return this.header.length > 0 ? this.header[0] : -1;
             }
-            else if (this.protocol === Protocol.NeptuneModbus) {
+            else if (this.protocol === Protocol.NeptuneModbus || this.protocol === Protocol.ModbusSensor) {
                 return this.header.length > 0 ? this.header[0] : -1;
             }
             else return this.header.length > 2 ? this.header[2] : -1;
@@ -171,7 +173,7 @@ export class Message {
             // No source address in RegalModbus.
             return -1;
         }
-        else if (this.protocol === Protocol.NeptuneModbus) {
+        else if (this.protocol === Protocol.NeptuneModbus || this.protocol === Protocol.ModbusSensor) {
             // No source address in Neptune Modbus RTU messages.
             return -1;
         }
@@ -192,7 +194,7 @@ export class Message {
         else if (this.protocol === Protocol.RegalModbus) {
             return this.header.length > 1 ? this.header[1]: -1;
         }
-        else if (this.protocol === Protocol.NeptuneModbus) {
+        else if (this.protocol === Protocol.NeptuneModbus || this.protocol === Protocol.ModbusSensor) {
             return this.header.length > 1 ? this.header[1] : -1;
         }
         else if (this.header.length > 4) return this.header[4];
@@ -242,7 +244,7 @@ export class Message {
                     return 0;
             }
         }
-        else if (this.protocol === Protocol.NeptuneModbus) {
+        else if (this.protocol === Protocol.NeptuneModbus || this.protocol === Protocol.ModbusSensor) {
             let action = this.action;
             if (action === 0x03 || action === 0x04) {
                 // Payload format: [byteCount, data...]
@@ -408,6 +410,7 @@ export class Inbound extends Message {
                 const crcReceived = (this.chkLo << 8) | this.chkHi;
                 return crcComputed === crcReceived;
             }
+            case Protocol.ModbusSensor:
             case Protocol.NeptuneModbus: {
                 const data = this.header.concat(this.payload);
                 const crcComputed = computeCRC16(data);
@@ -488,6 +491,15 @@ export class Inbound extends Message {
         if (hasPeerType) return false;
         // If neither protocol type is configured yet, allow detection.
         return true;
+    }
+    private testModbusSensorHeader(bytes: number[], ndx: number): boolean {
+        // A Modbus sensor reply: [address, 0x03, byteCount...] or the exception [address, 0x83, code...], accepted only on a port where a
+        // sensor with that address is polled, so it never takes another device's packets.
+        if (bytes.length <= ndx + 2) return false;
+        const func = bytes[ndx + 1];
+        if (func !== 0x03 && func !== 0x83) return false;
+        if (func === 0x03 && (bytes[ndx + 2] === 0 || bytes[ndx + 2] > 250 || bytes[ndx + 2] % 2 !== 0)) return false;
+        return typeof sys.modbusSensors !== 'undefined' && sys.modbusSensors.isPolled(this.portId, bytes[ndx]);
     }
     private testNeptuneModbusHeader(bytes: number[], ndx: number): boolean {
         // Neptune Modbus RTU: address, function, payload..., crcLo, crcHi
@@ -650,6 +662,10 @@ export class Inbound extends Message {
                     this.protocol = Protocol.Jandy;
                     break;
                 }
+                if (this.testModbusSensorHeader(bytes, ndx)) {
+                    this.protocol = Protocol.ModbusSensor;
+                    break;
+                }
                 if (this.testNeptuneModbusHeader(bytes, ndx)) {
                     this.protocol = Protocol.NeptuneModbus;
                     logger.debug(`NeptuneModbus header detected. ${JSON.stringify(bytes)}`);
@@ -764,6 +780,7 @@ export class Inbound extends Message {
                 }
                 break;
             case Protocol.NeptuneModbus:
+            case Protocol.ModbusSensor:
                 ndx = this.pushBytes(this.header, bytes, ndx, 2);
                 if (this.header.length < 2) {
                     logger.silly(`We have an incoming NeptuneModbus message but the serial port hasn't given a complete header. [${this.padding}][${this.preamble}][${this.header}]`);
@@ -855,6 +872,7 @@ export class Inbound extends Message {
                     }
                 }
                 break;
+            case Protocol.ModbusSensor:
             case Protocol.NeptuneModbus: {
                 // Neptune Modbus RTU: [addr, fn][payload][crcLo, crcHi]
                 const functionCode = this.action;
@@ -908,6 +926,7 @@ export class Inbound extends Message {
             case Protocol.Heater:
             case Protocol.RegalModbus:
             case Protocol.NeptuneModbus:
+            case Protocol.ModbusSensor:
             case Protocol.Unidentified:
                 // If we don't have enough bytes to make the terminator then continue on and
                 // hope we get them on the next go around.
@@ -1218,6 +1237,9 @@ export class Inbound extends Message {
             case Protocol.NeptuneModbus:
                 NeptuneModbusStateMessage.process(this);
                 break;
+            case Protocol.ModbusSensor:
+                ModbusSensorStateMessage.process(this);
+                break;
             default:
                 logger.debug(`Unprocessed Message ${this.toPacket()}`)
                 break;
@@ -1231,7 +1253,7 @@ class OutboundCommon extends Message {
         if (this.protocol === Protocol.Chlorinator) this.header[2] = val;
         else if (this.protocol === Protocol.Hayward) this.header[4] = val;
         else if (this.protocol === Protocol.RegalModbus) this.header[0] = val;
-        else if (this.protocol === Protocol.NeptuneModbus) this.header[0] = val;
+        else if (this.protocol === Protocol.NeptuneModbus || this.protocol === Protocol.ModbusSensor) this.header[0] = val;
         else this.header[2] = val;
     }
     public get dest() { return super.dest; }
@@ -1246,6 +1268,7 @@ class OutboundCommon extends Message {
             case Protocol.RegalModbus:
                 break;
             case Protocol.NeptuneModbus:
+            case Protocol.ModbusSensor:
                 break;
             default:
                 this.header[3] = val;
@@ -1270,6 +1293,7 @@ class OutboundCommon extends Message {
                 this.header[1] = val;
                 break;
             case Protocol.NeptuneModbus:
+            case Protocol.ModbusSensor:
                 this.header[1] = val;
                 break;
             default:
@@ -1279,7 +1303,7 @@ class OutboundCommon extends Message {
     }
     public get action() { return super.action; }
     public set datalen(val: number) { 
-        if (this.protocol !== Protocol.Chlorinator && this.protocol !== Protocol.Hayward && this.protocol !== Protocol.RegalModbus && this.protocol !== Protocol.NeptuneModbus && this.protocol !== Protocol.Jandy) {
+        if (this.protocol !== Protocol.Chlorinator && this.protocol !== Protocol.Hayward && this.protocol !== Protocol.RegalModbus && this.protocol !== Protocol.NeptuneModbus && this.protocol !== Protocol.ModbusSensor && this.protocol !== Protocol.Jandy) {
             this.header[5] = val; 
         }
     }
@@ -1319,6 +1343,7 @@ class OutboundCommon extends Message {
                 this.chkHi = crc & 0xFF;
                 break;
             case Protocol.NeptuneModbus:
+            case Protocol.ModbusSensor:
                 // Modbus RTU CRC16 (LSB-first on the wire).
                 let modbusData: number[] = this.header.concat(this.payload);
                 const modbusCrc: number = computeCRC16(modbusData);
@@ -1360,7 +1385,7 @@ export class Outbound extends OutboundCommon {
         else if (proto === Protocol.RegalModbus) {
             this.header.push.apply(this.header, [this.dest, this.action, 0x20]);
         }
-        else if (proto === Protocol.NeptuneModbus) {
+        else if (proto === Protocol.NeptuneModbus || proto === Protocol.ModbusSensor) {
             this.header.push.apply(this.header, [this.dest, this.action]);
             this.term.push.apply(this.term, [0, 0]);
         }
@@ -1664,7 +1689,8 @@ export class Response extends OutboundCommon {
             if (msgIn.action === msgOut.action && msgIn.header[2] === 0x10) return true;
             return false;
         }
-        else if (msgIn.protocol === Protocol.NeptuneModbus) {
+        else if (msgIn.protocol === Protocol.NeptuneModbus || msgIn.protocol === Protocol.ModbusSensor) {
+            if (msgIn.protocol !== msgOut.protocol) return false;
             // Neptune Modbus: match by address and function code; allow exception responses (fn | 0x80).
             if (msgIn.dest !== msgOut.dest) return false;
             if (msgIn.action === msgOut.action) return true;

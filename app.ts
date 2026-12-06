@@ -32,6 +32,7 @@ import { startChlorinatorLog, stopChlorinatorLog } from './controller/Chlorinato
 import { startPoolMathSync, stopPoolMathSync } from './controller/PoolMathSync';
 import { startPoolMathSwgLog, stopPoolMathSwgLog } from './controller/PoolMathSwgLogService';
 import { poolAssistHost, registerNjsCapabilities } from "./controller/plugins/PoolAssist";
+import { modbusSensors } from './controller/modbusSensors/ModbusSensors';
 
 export async function initAsync() {
     try {
@@ -49,6 +50,7 @@ export async function initAsync() {
         // njsPC's sources, its built-in projection and SWG Assist, in the capability registry the plugins read (design section 14)
         registerNjsCapabilities();
         void poolAssistHost.loadAtStartup();
+        await modbusSensors.initAsync();
         await webApp.initAutoBackup();
         await sl.openAsync();
     } catch (err) { console.log(`Error Initializing nodejs-PoolController ${err.message}`);  }
@@ -100,6 +102,7 @@ async function stopProcessesAsync(): Promise<void> {
         stopPoolMathSwgLog();
         stopPoolMathSync();
         stopChlorinatorLog();
+        await modbusSensors.stopAsync();
         await sys.stopAsync();
         await state.stopAsync();
         await conn.stopAsync();
