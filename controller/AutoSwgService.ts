@@ -184,7 +184,7 @@ export interface AutoSwgParams {
     away?: { active: boolean; normalTargetFc?: number; normalTargetText?: string; endedNote?: string; maintMultiplier?: number };
     // Range control (see SwgAssistBand.ts): when set, the % keeps FC between `low` and `high` instead of steering to `targetFc`, which is then only the middle of the range.
     // Not used while Away protection is on. `coasting` is the state the last applied decision left (FC above the range, SWG held at 0%).
-    band?: { low: number; high: number; trim?: number; biasPerDay?: number; guardPerDay?: number; guardCap?: number; boostPeriods?: number; coasting?: boolean; peakCap?: boolean; integral?: number; scaledBias?: boolean };
+    band?: { low: number; high: number; trim?: number; biasPerDay?: number; guardPerDay?: number; guardCap?: number; boostPeriods?: number; coasting?: boolean; peakCap?: boolean; integral?: number; scaledBias?: boolean; highHoldDays?: number };
     // An already-committed target (a previous apply's FC and deadline) to stay on course
     // for instead of starting a new one, as long as the projected FC is within strayPpm of
     // targetFc. Infinity always stays on course (an explicit refresh); a finite value lets
@@ -296,7 +296,9 @@ export interface AutoSwgResult {
     awayBasis?: { burnPpmPerDay: number; maintenancePct: number; asOf: string; peakBurnPpmPerDay: number; peakAt: string; suggestedMultiplier: number };
     shadow?: ShadowResult;                   // what the shadow model would have set (only when params.shadow was given)
     control?: AutoSwgControl;                // which model's numbers drove this check (only when params.estimator was given)
-    bandStaleAt?: string;                    // the same: ISO time the last reading is BAND_STALE_DAYS old, when the hold ends whatever the projection says
+    bandStaleAt?: string;                    // the same: ISO time the last reading is BAND_STALE_DAYS old (highHoldDays after a test above the range), when the hold ends whatever the projection says
+    bandStepAt?: string;                     // the same: ISO time for the step to the maintenance % if no check runs before it: when the projection (the active model's line, else the
+                                             // built-in) falls to the top of the range, at the latest bandStaleAt
     fcModelChange: number;           // the modelled FC change since the last reading, before weighting (generated minus consumed)
     fcAdded: number;                 // liquid chlorine added since the last reading (ppm), with what super chlorinate made over the SWG entries
     // Each super chlorinate run the calculation credited (from the averaging window on): its span, the hours at 100%, what the cell made in them (fullPpm)
@@ -1774,7 +1776,7 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
             const recentReadings = fcEvents.filter(e => e.ts.getTime() <= rightNow.getTime()).slice(-3).map(e => e.value);
             const bandIn = {
                 peakCap: band.peakCap === true, peakRunHours: peakRunHours, peakDayEq: peakDayEq, integral: typeof band.integral === 'number' ? band.integral : 0, recentReadings: recentReadings,
-                scaledBias: band.scaledBias === true, lastReading: lastFc.value,
+                scaledBias: band.scaledBias === true, lastReading: lastFc.value, highHoldDays: typeof band.highHoldDays === 'number' ? band.highHoldDays : 0,
                 projectedFc: projectedCurrentFc, avgPerDay: avgPerDay, elapsedDays: elapsedDays, low: band.low, high: band.high,
                 trim: typeof band.trim === 'number' ? band.trim : 0.2, biasPerDay: typeof band.biasPerDay === 'number' ? band.biasPerDay : 0.05,
                 guardPerDay: typeof band.guardPerDay === 'number' ? band.guardPerDay : 0.3, guardCap: typeof band.guardCap === 'number' ? band.guardCap : 2,
@@ -1933,9 +1935,11 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     delete inputsUsed.storm;
 
     // Range control holding the SWG at 0% above the range: when the projection falls to the release level, and when the reading is old enough that the hold ends anyway.
-    let bandReachAt: Date | undefined, bandStaleAt: Date | undefined;
+    let bandReachAt: Date | undefined, bandStaleAt: Date | undefined, bandStepAt: Date | undefined;
     if (bandResult && bandResult.mode === 'coast' && params.band) {
-        bandStaleAt = new Date(lastFc.ts.getTime() + BAND_STALE_DAYS * 86400000);
+        // after a test above the top of the range the hold may last up to highHoldDays after it (SwgAssistBand.ts)
+        const hd = typeof params.band.highHoldDays === 'number' && params.band.highHoldDays > 0 && lastFc.value > params.band.high ? params.band.highHoldDays : 0;
+        bandStaleAt = new Date(lastFc.ts.getTime() + Math.max(BAND_STALE_DAYS, hd) * 86400000);
         bandReachAt = coastReachTime({
             now: rightNow, lastFcTs: lastFc.ts, lastFcValue: lastFc.value, generated: swgGeneratedSinceReading, added: addedSinceReading, avgPerDay: avgPerDay, baseWeight: baseWeight,
             taperStart: typeof params.projectionTaperStartDays === 'number' ? params.projectionTaperStartDays : 3, taperEnd: typeof params.projectionTaperEndDays === 'number' ? params.projectionTaperEndDays : 0,
@@ -1947,6 +1951,26 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
             const hit = modelPoints.find(p => p.t >= rightNow.getTime() && p.fc <= level);
             bandReachAt = hit ? new Date(hit.t) : undefined;
         }
+        // The step to the maintenance % that runs if no check comes before it (State.ts runAutoSwgStep): when the projection falls to the top of the range, not the
+        // point target's deadline a run period away (2026-12-07: FC projected near 14.9 against 7 to 10, with the step a day off). The active model's line when
+        // there is one, carried on at its burn past the end of its line; otherwise the built-in projection. At the latest when the hold ends anyway (bandStaleAt).
+        const top = params.band.high;
+        let topAt: Date | undefined;
+        if (modelPoints && modelPoints.length) {
+            const hit = modelPoints.find(p => p.t >= rightNow.getTime() && p.fc <= top);
+            const last = modelPoints[modelPoints.length - 1];
+            if (hit) topAt = new Date(hit.t);
+            else if (last && last.fc > top && avgPerDay > 0) topAt = new Date(Math.max(last.t, rightNow.getTime()) + (last.fc - top) / avgPerDay * 86400000);
+        }
+        else {
+            topAt = coastReachTime({
+                now: rightNow, lastFcTs: lastFc.ts, lastFcValue: lastFc.value, generated: swgGeneratedSinceReading, added: addedSinceReading, avgPerDay: avgPerDay, baseWeight: baseWeight,
+                taperStart: typeof params.projectionTaperStartDays === 'number' ? params.projectionTaperStartDays : 3, taperEnd: typeof params.projectionTaperEndDays === 'number' ? params.projectionTaperEndDays : 0,
+                level: top, dayEq: dayEquivalents
+            });
+        }
+        bandStepAt = topAt && topAt.getTime() < bandStaleAt.getTime() ? topAt : bandStaleAt;
+        if (bandStepAt.getTime() < rightNow.getTime()) bandStepAt = rightNow;
     }
 
     // The shadow model's record: its % beside the applied one, or why its numbers were not used. It is not read by anything that sets the SWG.
@@ -1989,6 +2013,7 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
         bandMode: bandResult ? bandResult.mode : undefined,
         bandCoasting: bandResult ? bandResult.coasting : undefined,
         bandReachAt: bandReachAt ? bandReachAt.toISOString() : undefined,
+        bandStepAt: bandStepAt ? bandStepAt.toISOString() : undefined,
         bandStaleAt: bandStaleAt ? bandStaleAt.toISOString() : undefined,
         awayFlat: awayFlat,
         awayBasis: awayBasis,

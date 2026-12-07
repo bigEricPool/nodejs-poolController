@@ -109,3 +109,34 @@ describe('integral correction', () => {
         expect(bandDecision(input({ recentReadings: [9.5, 9.5, 9.5] })).pct).toBeCloseTo(20, 5);
     });
 });
+
+// 2026-12-07: a return test of 16 ppm against 7 to 10. The old-reading floor would have run the SWG at the maintenance % 2.5 days after it, with FC still
+// projected near 13.7, and the hold ended at 3 days. After a test above the range the hold now lasts until the projection falls to the range, up to
+// highHoldDays after the test.
+describe('the hold after a test above the range', () => {
+    const high = { projectedFc: 13.7, coasting: true, lastReading: 16, scaledBias: true, highHoldDays: 8 };
+    it('keeps 0% past 2 and 3 days, with no old-reading floor', () => {
+        for (const days of [2.5, 3.5, 7.9]) {
+            const d = bandDecision(input(Object.assign({ elapsedDays: days }, high)));
+            expect(d.mode).toBe('coast');
+            expect(d.pct).toBe(0);
+            expect(d.note).toContain('trusted up to 8 days');
+        }
+    });
+    it('ends at highHoldDays after the test: the maintenance % (and no extra bias for a high reading)', () => {
+        const d = bandDecision(input(Object.assign({ elapsedDays: 8 }, high)));
+        expect(d.mode).toBe('hold');
+        expect(d.pct).toBeCloseTo(20, 5);
+    });
+    it('ends when the projection falls to the release level, as before', () => {
+        const d = bandDecision(input(Object.assign({}, high, { elapsedDays: 4, projectedFc: 9.4 })));
+        expect(d.mode).not.toBe('coast');
+    });
+    it('does not apply after a test inside the range, or with highHoldDays 0', () => {
+        const inRange = bandDecision(input(Object.assign({}, high, { elapsedDays: 2.5, lastReading: 9.5 })));
+        expect(inRange.pct).toBeGreaterThan(0);
+        const off = bandDecision(input(Object.assign({}, high, { elapsedDays: 3.5, highHoldDays: 0 })));
+        expect(off.mode).toBe('hold');
+        expect(off.pct).toBeGreaterThan(0);
+    });
+});

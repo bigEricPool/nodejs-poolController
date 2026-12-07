@@ -480,7 +480,7 @@ function autoSwgAwayParams(cfg: typeof sys.autoSwg): { active: boolean; normalTa
 // Range control for the calculation (see SwgAssistBand.ts): only while the mode is 'band' and Away protection is off. The coasting state is the one the last apply left.
 function autoSwgBandParams(cfg: typeof sys.autoSwg): AutoSwgParams['band'] | undefined {
     if (!cfg.bandActive) return undefined;
-    return { low: cfg.fcLow, high: cfg.fcHigh, biasPerDay: cfg.bandBiasPerDay, boostPeriods: cfg.bandBoostPeriods, coasting: state.autoSwg.bandCoasting, peakCap: cfg.bandPeakCap, integral: cfg.bandIntegral ? 0.3 : 0, scaledBias: cfg.bandScaledBias };
+    return { low: cfg.fcLow, high: cfg.fcHigh, biasPerDay: cfg.bandBiasPerDay, boostPeriods: cfg.bandBoostPeriods, coasting: state.autoSwg.bandCoasting, peakCap: cfg.bandPeakCap, integral: cfg.bandIntegral ? 0.3 : 0, scaledBias: cfg.bandScaledBias, highHoldDays: cfg.bandHighHoldDays };
 }
 function autoSwgSettingsKey(): string {
     let cfg = sys.autoSwg;
@@ -488,7 +488,7 @@ function autoSwgSettingsKey(): string {
     try { const win = resolveAutoSwgRunWindow(cfg); start = win.swgStartTime; stop = win.swgStopTime; }
     catch (err) { /* the typed-in window is the fallback */ }
     return [
-        cfg.controlMode, cfg.fcLow, cfg.fcHigh, cfg.bandBiasPerDay, cfg.bandBoostPeriods, cfg.bandPeakCap, cfg.bandIntegral, cfg.bandScaledBias, cfg.effectiveTargetFc, cfg.targetPeriodsAbove, cfg.targetPeriodsBelow, cfg.newTargetDateThresholdPpm,
+        cfg.controlMode, cfg.fcLow, cfg.fcHigh, cfg.bandBiasPerDay, cfg.bandBoostPeriods, cfg.bandPeakCap, cfg.bandIntegral, cfg.bandScaledBias, cfg.bandHighHoldDays, cfg.effectiveTargetFc, cfg.targetPeriodsAbove, cfg.targetPeriodsBelow, cfg.newTargetDateThresholdPpm,
         cfg.windowDays, cfg.gallons, cfg.swgLbsPerDay, cfg.timezone, cfg.daytimeLossSharePct, cfg.creditChlorineAdditions, cfg.fcAnomalyTolerancePpm, cfg.projectionWeight, cfg.projectionTaperStartDays, cfg.projectionTaperEndDays, cfg.overshootPpmPerDay, cfg.protectOvernightLow, cfg.nightBurnRatio, cfg.burnTempAdjust, cfg.stormResponseEnabled, cfg.stormMaxExtraPct, cfg.awayStatus, cfg.awayMaintMultiplier,
         cfg.shareCode, cfg.poolName, cfg.scheduleId, windowKeyTime(start), windowKeyTime(stop)
     ].join('|');
@@ -661,6 +661,7 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
         bandCoasting: result.bandCoasting,
         bandReachAt: result.bandReachAt,
         bandStaleAt: result.bandStaleAt,
+        bandStepAt: result.bandStepAt,
         targetMarginPpm: result.targetMarginPpm,
         burnTempNote: result.burnTempNote,
         runHoursInPeriod: result.runHoursInPeriod,
@@ -845,6 +846,12 @@ async function applyAutoSwgRecommendation(isAutoApply: boolean, pctOverride?: nu
     // the original apply/refine chain started.
     let maintenancePct = state.autoSwg.maintenancePct;
     let stepAtMs = state.autoSwg.lastAppliedTargetDate ? new Date(state.autoSwg.lastAppliedTargetDate).getTime() : NaN;
+    // Range control holding 0% above the range: the step waits for the projection (the active model's, else the built-in) to fall to the top of the range, at the
+    // latest when the hold ends anyway (AutoSwgService bandStepAt), not for the point target's deadline a run period away.
+    if (appliedBand && appliedBand.bandMode === 'coast' && appliedBand.bandStepAt) {
+        const t = new Date(appliedBand.bandStepAt).getTime();
+        if (!isNaN(t)) stepAtMs = Math.max(t, Date.now() + 60000);
+    }
     if (sys.autoSwg.autoStepEnabled && typeof maintenancePct === 'number' && pct !== maintenancePct && !isNaN(stepAtMs) && stepAtMs > Date.now()) {
         state.autoSwg.stepAt = autoSwgStepTime(new Date(stepAtMs)).toISOString();
         state.autoSwg.stepPct = maintenancePct;

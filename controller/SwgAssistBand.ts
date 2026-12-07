@@ -23,7 +23,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //   Below the range (the projected FC, less an allowance that grows with the age of the reading, is under the low value) the % is raised enough to bring FC
 //     to the middle of the range over one run period, never less than the maintenance %.
 //   Above the range the SWG is held at 0% (coasting) until the projected FC is half a ppm below the high value. The coasting state is kept between
-//     checks by the caller (`coasting`), and it never lasts past a reading 3 days old.
+//     checks by the caller (`coasting`), and it never lasts past a reading 3 days old, or, after a test above the top of the range, past highHoldDays
+//     after that test (8 by default), with no old-reading floor while it lasts.
 //   A reading older than 2 days adds a bias above the maintenance % (biasPerDay for each day beyond 2, at most 40%), so that a projection that has stopped
 //     following the pool cannot leave the SWG below what the burn needs. With `scaledBias` on, that bias is scaled by where the last reading sat: full at or
 //     below the middle of the range, none at or above the top, linear between, so a long gap after a high reading does not push FC further above the range.
@@ -38,6 +39,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // days old (a projection that far from a test is mostly an average, and the SWG is not held at 0% on it).
 export const BAND_RELEASE_PPM = 0.5;
 export const BAND_STALE_DAYS = 3;
+// After a test above the top of the range, the hold may last longer: until the projection falls to the release level, but at most this many days after that
+// test (highHoldDays, a setting; 0 turns it off). A projection from a high test falls toward the range, so trusting it longer keeps FC from being pushed further
+// above the range by the old-reading floor (2026-12-07: a return test of 16 ppm against 7 to 10 would have had the SWG at the maintenance % 2.5 days later
+// with FC still projected near 13.7).
+export const BAND_HIGH_HOLD_DAYS = 8;
 
 export interface BandInput {
     projectedFc: number;        // the projected FC now (ppm)
@@ -63,7 +69,8 @@ export interface BandInput {
     integral?: number;          // gain of the integral correction, 0 to 1 (0 or absent = off; 0.3 in the settings)
     recentReadings?: number[];  // the last FC readings, oldest first; the last three count
     scaledBias?: boolean;       // scale the old-reading bias by where the last reading sat in the range (off when absent)
-    lastReading?: number;       // the last FC reading (ppm), used by scaledBias
+    lastReading?: number;       // the last FC reading (ppm), used by scaledBias and highHoldDays
+    highHoldDays?: number;      // after a test above the top of the range, hold at 0% until this many days after it (see BAND_HIGH_HOLD_DAYS; 0 or absent = off)
 }
 
 export type BandMode = 'coast' | 'boost' | 'hold';
@@ -83,7 +90,9 @@ export function bandDecision(i: BandInput): BandDecision {
     const lo = i.low, hi = i.high;
     const mid = (lo + hi) / 2, half = (hi - lo) / 2;
     const guard = Math.min(i.guardCap, i.guardPerDay * i.elapsedDays);
-    const stale = i.elapsedDays >= BAND_STALE_DAYS;
+    // a test above the range: the hold is trusted up to highHoldDays after it, in place of BAND_STALE_DAYS and the old-reading floor
+    const highHold = typeof i.highHoldDays === 'number' && i.highHoldDays > 0 && typeof i.lastReading === 'number' && i.lastReading > hi && i.elapsedDays < i.highHoldDays;
+    const stale = i.elapsedDays >= BAND_STALE_DAYS && !highHold;
     let coasting = i.coasting;
     if (i.projectedFc > hi) coasting = true;
     else if (i.projectedFc <= hi - BAND_RELEASE_PPM) coasting = false;
@@ -98,6 +107,7 @@ export function bandDecision(i: BandInput): BandDecision {
         note = i.projectedFc > hi
             ? `FC is projected at ${i.projectedFc.toFixed(2)} ppm, above the top of the range (${hi} ppm), so the SWG is held at 0% until it falls to ${(hi - 0.5).toFixed(1)} ppm.`
             : `FC went above the top of the range (${hi} ppm) and is now projected at ${i.projectedFc.toFixed(2)} ppm, so the SWG stays at 0% until it falls to ${(hi - 0.5).toFixed(1)} ppm.`;
+        if (highHold && i.elapsedDays >= 2) note += ` The last test (${i.lastReading!.toFixed(1)} ppm) was above the range, so the hold is trusted up to ${i.highHoldDays} days after it (it is ${i.elapsedDays.toFixed(1)} days old).`;
     }
     else if (i.projectedFc - guard < lo) {
         const need = mid + i.marginPpm - i.projectedFc + i.avgPerDay * i.periodDayEq;
@@ -131,7 +141,7 @@ export function bandDecision(i: BandInput): BandDecision {
         if (i.projectedFc > hi) note = `FC is projected at ${i.projectedFc.toFixed(2)} ppm, above the top of the range (${hi} ppm), but the last reading is ${i.elapsedDays.toFixed(1)} days old and the projection cannot be trusted that far, so the SWG is not held at 0%: it runs the maintenance % of ${i.maintenancePct.toFixed(1)}%.`;
         else note = `FC is projected at ${i.projectedFc.toFixed(2)} ppm, inside the range (${lo} to ${hi} ppm), so the SWG holds the maintenance % of ${i.maintenancePct.toFixed(1)}%${trimText}${integralText}.${capText}`;
     }
-    if (i.elapsedDays > 2) {
+    if (i.elapsedDays > 2 && !(mode === 'coast' && highHold)) {
         let scale = 1;
         if (i.scaledBias === true && typeof i.lastReading === 'number' && hi > mid) scale = clamp((hi - i.lastReading) / (hi - mid), 0, 1);
         const floor = i.maintenancePct * (1 + Math.min(0.4, i.biasPerDay * scale * (i.elapsedDays - 2)));
