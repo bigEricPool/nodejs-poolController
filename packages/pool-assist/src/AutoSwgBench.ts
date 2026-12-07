@@ -1043,17 +1043,21 @@ class AutoSwgBench {
     // (the data as logged now, today's code). The runs are marked redraw. Queued; asked twice while waiting, once.
     // 2026-12-06: after a fix the lines stayed as the checks had drawn them (the hours ahead repeating the day before) until the next check.
     public lastRedraw: number | undefined;
-    public redrawState: { running: boolean; done?: number; total?: number; since?: number; finishedAt?: number } = { running: false };
+    // phase: 'reading' while the inputs are gathered (most of a redraw's time: about 10 s on the Pi, with done still 0), then 'drawing' (2026-12-07:
+    // the progress sat at 0 of 136 for that time and then jumped to finished)
+    public redrawState: { running: boolean; phase?: 'reading' | 'drawing'; done?: number; total?: number; since?: number; finishedAt?: number } = { running: false };
     public redraw(since?: number, now: number = Date.now()): Promise<void> {
         return this.enqueue('redraw', async () => {
             const fits = this.readRows<BenchFitRow>(FITS_FILE).filter(f => f && !f.replay && f.t <= now);
             const start = typeof since === 'number' && since < now ? since : now;
-            this.redrawState = { running: true, done: 0, since: typeof since === 'number' ? since : undefined };
+            const checks = typeof since === 'number' ? Array.from(new Set(fits.filter(f => f.t >= start).map(f => f.t))).length : 1;
+            this.redrawState = { running: true, phase: 'reading', done: 0, total: checks, since: typeof since === 'number' ? since : undefined };
             try {
                 const from = start - (this.maxFitDays() + 20) * DAY_MS;
                 await this.warmFor(from, now);
                 const inp = await this.gatherInputsAsync(from, now);
                 await yieldIfDue();
+                this.redrawState.phase = 'drawing';
                 if (typeof since !== 'number') {
                     const latest = new Map<string, BenchFitRow>();
                     for (const f of fits) { const k = f.id + '|' + f.v, o = latest.get(k); if (!o || f.t >= o.t) latest.set(k, f); }
