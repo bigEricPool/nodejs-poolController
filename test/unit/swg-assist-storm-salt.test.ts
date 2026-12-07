@@ -35,15 +35,17 @@ describe('recentDrop on the trip salt readings', () => {
     const additions = [{ ts: at('2026-11-20T17:10:00Z'), ppm: 399 }];
     const lastFc = at('2026-11-20T17:25:30Z');
 
-    it('still notes the shortfall against the level before the fall, over the whole window', () => {
-        const d = saltHistory.recentDrop(now, additions);
-        expect(d).toBeDefined();
-        expect(d.addedPpm).toBe(399);
-        expect(d.fromPpm).toBe(3300);
-        expect(d.toPpm).toBe(3300);
+    // 2026-12-07: logged salt starts the comparison again (SALT_SETTLE_DAYS after it); before, the level before the storm plus the 399 ppm stayed the
+    // yardstick for three weeks and the note said "13% lower than expected" when the reading had slipped only 100 to 200 ppm since it settled
+    it('finds no fall over the window once salt was added: the comparison starts again after it settles', () => {
+        expect(saltHistory.recentDrop(now, additions)).toBeUndefined();
     });
     it('finds no fall since the last FC reading: the salt added explains the reading', () => {
         expect(saltHistory.recentDrop(now, additions, lastFc)).toBeUndefined();
+    });
+    it('days within SALT_SETTLE_DAYS after the salt are not the earlier level either', () => {
+        // a day ending while the salt dissolves read 3100 to 3200: with it as the earlier level a later 3300 is no fall, and it is not used
+        expect(saltHistory.recentDrop(at('2026-11-23T20:00:00Z'), additions)).toBeUndefined();
     });
     it('does report a real fall after the last FC reading', () => {
         const later = now + 3 * DAY;
@@ -110,5 +112,29 @@ describe('Away with a salt fall from before the last FC reading', () => {
         const r = await computeRecommendation(Object.assign({}, base, { saltDrop: dropAfter, stormSaltDrop: dropAfter, stormSaltSince: new Date(lastAt).toISOString() }), HTML, [], undefined, archive);
         expect(r.stormApplied).toBe(true);
         expect(r.awayFlat.extraPct).toBeGreaterThan(0);
+    });
+});
+
+// The readings after the trip as recorded on the Pi: back to 3300 after the salt, 3400 at times from 11-27, then 3200 from 12-03 (the water cooling
+// from about 78 to 74 F, and 0.75 in taken out on 12-06). A 100 to 200 ppm slip is not a dilution worth a note.
+describe('recentDrop after the salt settled (to 2026-12-07)', () => {
+    it('gives no note for a 100 to 200 ppm slip', async () => {
+        const { SaltHistory } = await import('../../controller/AutoSwgSaltHistory') as any;
+        const h = new SaltHistory();
+        h.loaded = true;   // its own samples only, not the file the tests above saved
+        const steps: [string, number][] = [
+            ['2026-11-12T00:00:00Z', 3300], ['2026-11-19T21:30:00Z', 3000], ['2026-11-21T11:57:00Z', 3100], ['2026-11-22T20:57:00Z', 3300],
+            ['2026-11-27T12:00:00Z', 3400], ['2026-11-30T00:00:00Z', 3300], ['2026-12-03T00:00:00Z', 3200],
+        ];
+        const now = at('2026-12-07T17:00:00Z');
+        for (let t = at(steps[0][0]); t <= now; t += H) {
+            let v = steps[0][1];
+            for (const [s, x] of steps) if (at(s) <= t) v = x;
+            h.record(v, t);
+        }
+        expect(h.recentDrop(now, [{ ts: at('2026-11-20T17:10:00Z'), ppm: 399 }])).toBeUndefined();
+        // without the logged salt it would still see the storm's fall from 3300 before it
+        const noAdd = h.recentDrop(at('2026-11-21T00:00:00Z'), []);
+        expect(noAdd && noAdd.fromPpm).toBe(3300);
     });
 });

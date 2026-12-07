@@ -38,6 +38,7 @@ const MIN_SAMPLES_PER_DAY = 6;              // a day median needs this many samp
 export const SALT_DROP_PCT = 0.07;          // a fall of this fraction ...
 export const SALT_DROP_MIN_PPM = 150;       // ... and at least this many ppm (the reading moves in steps of 50 to 100)
 export const SALT_DROP_LOOKBACK_DAYS = 21;  // the averaging window the drop would bias
+export const SALT_SETTLE_DAYS = 2;          // logged salt takes about this long to dissolve and show in the cell's reading (2026-11-20: 2900 to 3300 in two days)
 
 interface SaltSample { t: number; v: number; }
 export interface SaltDrop { fromPpm: number; toPpm: number; pct: number; fromAt: string; toAt: string; addedPpm?: number; }
@@ -46,7 +47,7 @@ export interface SaltDay { date: string; median: number; min: number; max: numbe
 
 const median = (xs: number[]): number => { const s = xs.slice().sort((a, b) => a - b); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
-class SaltHistory {
+export class SaltHistory {
     private samples: SaltSample[] = [];
     private loaded: boolean = false;
     private dirty: boolean = false;
@@ -108,8 +109,10 @@ class SaltHistory {
     // The biggest fall from an earlier day's median (days are 24 hour blocks counting back from the latest block, none overlapping it) to the
     // median of the last 24 hours, within the lookback, when it is big enough to matter (SALT_DROP_PCT and SALT_DROP_MIN_PPM). Undefined when
     // there is none, when the last 24 hours have too few samples, or when salt has since been brought back up.
-    // Salt you logged adding is counted: an earlier day's level is raised by what was added after it (so a rain-diluted pool that was topped up is
-    // still seen as lower than it should be), and nothing is reported while salt added in the last 24 hours is still dissolving.
+    // Salt you logged adding starts the comparison again: no day before it, or within SALT_SETTLE_DAYS after it while it dissolves, is the earlier
+    // level, and nothing is reported while salt added in the last 24 hours is still dissolving. Before (to 2026-12-07) an earlier day's level was raised
+    // by what was added after it, so a storm-diluted pool that was topped up stayed "13% lower than expected" for the three weeks of the lookback, when
+    // the reading had only slipped 100 to 200 ppm since it settled after the salt.
     // `sinceMs` (optional) only lets days from that time on be the earlier level (a day counts when its middle is at or after it). The storm response
     // passes the time of the last FC reading: dilution before that reading is already in it, so only a fall since then is FC the projection has not seen.
     public recentDrop(now: number = Date.now(), additions: SaltAddition[] = [], sinceMs?: number): SaltDrop | undefined {
@@ -118,10 +121,12 @@ class SaltHistory {
         const latestSamples = this.samples.filter(s => s.t > now - DAY_MS && s.t <= now).map(s => s.v);
         if (latestSamples.length < MIN_SAMPLES_PER_DAY) return undefined;
         const latest = median(latestSamples);
+        const settled = additions.filter(a => a.ts <= now).reduce((m, a) => Math.max(m, a.ts + SALT_SETTLE_DAYS * DAY_MS), -Infinity);
         let best: { expected: number; level: number; added: number; at: number } | undefined;
         for (let i = 1; i <= SALT_DROP_LOOKBACK_DAYS; i++) {
             const end = now - i * DAY_MS, start = end - DAY_MS;
             if (typeof sinceMs === 'number' && end - DAY_MS / 2 < sinceMs) continue;
+            if (start < settled) continue;
             const xs = this.samples.filter(s => s.t > start && s.t <= end).map(s => s.v);
             if (xs.length < MIN_SAMPLES_PER_DAY) continue;
             const level = median(xs);
