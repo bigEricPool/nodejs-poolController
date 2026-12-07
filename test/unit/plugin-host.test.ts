@@ -293,7 +293,7 @@ describe.skipIf(!fs.existsSync(path.join(real, 'pool-assist.js')))('plugin host:
 // point over the last 10 minutes to stay 40 MB above the first load.
 describe('plugin host: restart advised only when the memory stays up', () => {
     const MB = 1048576, M = 60000;
-    const host = () => { const h: any = new PluginHost(deps()); h.heapAtFirstLoad = 50 * MB; h.reloads = 1; return h; };
+    const host = () => { const h: any = new PluginHost(deps()); h.heapAtFirstLoad = 50 * MB; h.heapSettled = 50 * MB; h.reloads = 1; return h; };
     it('not for a spike that comes back down', () => {
         const h = host(), t0 = 1e12;
         for (let i = 0; i <= 10; i++) h.sampleHeap(t0 + i * M, (i === 5 ? 120 : 60) * MB);
@@ -312,5 +312,21 @@ describe('plugin host: restart advised only when the memory stays up', () => {
         const n = h.heapNote(t0 + 10 * M, 100 * MB);
         expect(n.keptMb).toBe(45);
         expect(n.restartAdvised).toBe(true);
+    });
+    // 2026-12-07: the bench reads its row files into memory in the background after a start (some 40 MB); against the heap at the first load that
+    // looked like a leak. The starting point is now where the heap settles, its lowest point in the second 10 minutes after the first load.
+    it('measures from where the heap settles after the first load, not from the first load itself', () => {
+        const h: any = new PluginHost(deps()), t0 = 1e12;
+        h.heapAtFirstLoad = 50 * MB; h.firstLoadAt = t0; h.reloads = 1;
+        for (let i = 0; i <= 10; i++) h.sampleHeap(t0 + i * M, (i < 2 ? 50 : 95) * MB);   // the files read in: 50 to 95 MB
+        expect(h.heapNote(t0 + 10 * M, 95 * MB).restartAdvised).toBe(false);          // not settled yet: nothing to compare with
+        for (let i = 11; i <= 20; i++) h.sampleHeap(t0 + i * M, (i % 2 ? 98 : 93) * MB);
+        expect(h.heapSettled).toBe(93 * MB);
+        for (let i = 21; i <= 31; i++) h.sampleHeap(t0 + i * M, 100 * MB);
+        const ok = h.heapNote(t0 + 31 * M, 100 * MB);
+        expect(ok.keptMb).toBe(7);
+        expect(ok.restartAdvised).toBe(false);
+        for (let i = 32; i <= 42; i++) h.sampleHeap(t0 + i * M, 140 * MB);
+        expect(h.heapNote(t0 + 42 * M, 140 * MB).restartAdvised).toBe(true);
     });
 });
