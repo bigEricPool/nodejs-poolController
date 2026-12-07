@@ -178,7 +178,7 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         const fits = (await Promise.all(vs.filter(v => v.kind === 'plain' || v.kind === 'copy').map(v => (autoSwgBench as any).fitAt(v, inp, now, false)))).filter((x: any) => x);
         // the copy's fit is SWG Assist's own numbers, and its run is at SWG Assist's FC now with SWG Assist's burn
         expect(fits.find((f: any) => f.id === 'live').fit).toMatchObject({ b: 1.7, w: 0.65, fcNow: 8.1, from: last.t });
-        (autoSwgBench as any).fcProjections(inp, fits, now);
+        await (autoSwgBench as any).fcProjections(inp, fits, now);
         for (const id of ['live', 'plain14', 'plain7', 'live-dil', 'plain14-dil', EXACT_VARIANT]) {
             const runs = autoSwgBench.fcRuns(id, now - DAY_MS, now + DAY_MS);
             expect(runs.length, id).toBe(1);
@@ -194,9 +194,9 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         expect(autoSwgBench.fcRuns('sun-cya-30', now - DAY_MS, now + DAY_MS).length).toBe(0);
         (autoSwgBench as any).settings = undefined;
     });
-    it("the exact model's line is SWG Assist's own points up to now, then its own rule with its burn and weight; its b24 is that burn", () => {
+    it("the exact model's line is SWG Assist's own points up to now, then its own rule with its burn and weight; its b24 is that burn", async () => {
         const inp = setUp();
-        (autoSwgBench as any).fcProjections(inp, [], now);
+        await (autoSwgBench as any).fcProjections(inp, [], now);
         const r = autoSwgBench.fcRuns(EXACT_VARIANT, now - DAY_MS, now + DAY_MS)[0];
         expect(r.b24).toBe(1.8);
         expect(r.from).toBe(last.t);
@@ -254,12 +254,12 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         }
         finally { Object.assign(bench, { fitAt: real.fitAt, warmFor: real.warmFor, gatherInputsAsync: real.gather, gateOpen: real.gate }); bench.estimated = undefined; bench.settings = undefined; }
     });
-    it("when an active model set the %, the exact model (SWG Assist as it ran) takes that model's burn", () => {
+    it("when an active model set the %, the exact model (SWG Assist as it ran) takes that model's burn", async () => {
         const saved = record.outputs;
         record.outputs = Object.assign({}, saved, { avgConsumptionPpmPerDay: 3.1, control: { model: 'model.fc.bench:plain14', builtIn: { fcNow: 8.4, burnPerDay: 1.8, maintenancePct: 30 } } }) as any;
         try {
             const inp = setUp();
-            (autoSwgBench as any).fcProjections(inp, [], now);
+            await (autoSwgBench as any).fcProjections(inp, [], now);
             expect(autoSwgBench.fcRuns(EXACT_VARIANT, now - DAY_MS, now + DAY_MS)[0].b24).toBe(3.1);
         }
         finally { record.outputs = saved; (autoSwgBench as any).settings = undefined; }
@@ -319,13 +319,13 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         }
         finally { Object.assign(bench, { asKnownAt: real.asKnownAt, warmFor: real.warmFor, gatherInputsAsync: real.gather }); bench.settings = undefined; bench.replayState = { running: false }; bench.knownAt = []; }
     });
-    it('without a record of the run in force the exact model logs nothing', () => {
+    it('without a record of the run in force the exact model logs nothing', async () => {
         const inp = setUp();
         const base = makeTestHost();
         testHost({ config: Object.assign({}, base.config, { location: () => ({ latitude: 28.5, longitude: -81.5 }) }), data: Object.assign({}, base.data, { projectionPoints: () => points, swgHistory: () => [] }) });
         (autoSwgBench as any).settings = undefined;
         (autoSwgBench as any).rowCache.clear();
-        (autoSwgBench as any).fcProjections(inp, [], now);
+        await (autoSwgBench as any).fcProjections(inp, [], now);
         expect(autoSwgBench.fcRuns(EXACT_VARIANT, now - DAY_MS, now + DAY_MS).length).toBe(0);
         (autoSwgBench as any).settings = undefined;
     });
