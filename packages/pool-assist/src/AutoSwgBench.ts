@@ -1252,7 +1252,7 @@ class AutoSwgBench {
         const b = this.board ? this.board.value : { enabled: st.enabled, scoring: st.scoring, pending: true, variants: [] };
         return Object.assign({}, b, {
             lastCheck: this.lastCheck ? new Date(this.lastCheck).toISOString() : undefined, lastScored: this.lastScored ? new Date(this.lastScored).toISOString() : undefined,
-            lastError: this.lastError, replay: this.replayState, queue: this.queueStatus(), boardAt: this.board ? new Date(this.board.at).toISOString() : undefined
+            lastError: this.lastError, replay: this.replayState, redraw: this.redrawState, queue: this.queueStatus(), boardAt: this.board ? new Date(this.board.at).toISOString() : undefined
         });
     }
     // The settings or the water log changed: the scoreboard is worked out again.
@@ -1385,7 +1385,7 @@ class AutoSwgBench {
         catch (err) { chem = { error: err && err.message }; }
         return {
             enabled: s.enabled, scoring: sc, lastCheck: this.lastCheck ? new Date(this.lastCheck).toISOString() : undefined, lastScored: this.lastScored ? new Date(this.lastScored).toISOString() : undefined,
-            lastError: this.lastError, replay: this.replayState, coverage: coverage, stabilizerAdditions: stabilizer, cya: cya, chem: chem, variants: variants,
+            lastError: this.lastError, replay: this.replayState, redraw: this.redrawState, coverage: coverage, stabilizerAdditions: stabilizer, cya: cya, chem: chem, variants: variants,
             main: mainId, baseline: base ? { id: base.id, tag: base.tag, version: base.version } : undefined, comparisons: comparisons
         };
     }

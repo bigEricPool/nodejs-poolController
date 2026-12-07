@@ -288,3 +288,29 @@ describe.skipIf(!fs.existsSync(path.join(real, 'pool-assist.js')))('plugin host:
         expect(host.status().timers).toBe(0);
     });
 });
+
+// 2026-12-06: "restart advised" showed after every replay and reload, whose working memory is given back within minutes. It now needs the heap's lowest
+// point over the last 10 minutes to stay 40 MB above the first load.
+describe('plugin host: restart advised only when the memory stays up', () => {
+    const MB = 1048576, M = 60000;
+    const host = () => { const h: any = new PluginHost(deps()); h.heapAtFirstLoad = 50 * MB; h.reloads = 1; return h; };
+    it('not for a spike that comes back down', () => {
+        const h = host(), t0 = 1e12;
+        for (let i = 0; i <= 10; i++) h.sampleHeap(t0 + i * M, (i === 5 ? 120 : 60) * MB);
+        const n = h.heapNote(t0 + 10 * M, 60 * MB);
+        expect(n.grownMb).toBe(10);
+        expect(n.restartAdvised).toBe(false);
+    });
+    it('not until the samples cover 10 minutes, even when high', () => {
+        const h = host(), t0 = 1e12;
+        for (let i = 0; i <= 3; i++) h.sampleHeap(t0 + i * M, 120 * MB);
+        expect(h.heapNote(t0 + 3 * M, 120 * MB).restartAdvised).toBe(false);
+    });
+    it('when even the lowest point of the last 10 minutes is 40 MB up', () => {
+        const h = host(), t0 = 1e12;
+        for (let i = 0; i <= 10; i++) h.sampleHeap(t0 + i * M, (95 + (i % 3) * 10) * MB);
+        const n = h.heapNote(t0 + 10 * M, 100 * MB);
+        expect(n.keptMb).toBe(45);
+        expect(n.restartAdvised).toBe(true);
+    });
+});

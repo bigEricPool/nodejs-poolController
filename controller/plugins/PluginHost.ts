@@ -49,6 +49,9 @@ export const FAIL_WINDOW_MS = 10 * 60000;
 export const START_FAIL_LIMIT = 3;
 export const BLOCK_WARN_MS = 250;
 export const HEAP_WARN_BYTES = 40 * 1024 * 1024;
+// The heap is sampled every HEAP_SAMPLE_MS; a restart is advised only when even the lowest sample of the last HEAP_FLOOR_MS is HEAP_WARN_BYTES above the heap
+// at the first load. A replay or a reload grows the heap for a few minutes and gives it back, which is not a leak (2026-12-06: the flag showed after each one).
+export const HEAP_SAMPLE_MS = 60 * 1000, HEAP_FLOOR_MS = 10 * 60 * 1000;
 
 // What the host needs from njsPC to build each instance's API: the parts that read njsPC (PoolAssistApi.ts) and the plumbing.
 export interface PluginHostDeps {
@@ -85,6 +88,8 @@ export class PluginHost {
     private disabled: string | undefined;          // why the plugin was stopped by the host (until a reload)
     private reloading = false;
     private heapAtFirstLoad: number | undefined;
+    private heapSamples: { t: number; used: number }[] = [];
+    private heapTimer: any;
     private lag: IntervalHistogram | undefined;
     private worstBlock: { ms: number; what: string; at: string } | undefined;
     private reloads = 0;
@@ -112,6 +117,10 @@ export class PluginHost {
 
     // ------------------------------------------------------------ guards
     public watchEventLoop() {
+        if (!this.heapTimer) {
+            try { this.heapTimer = setInterval(() => this.sampleHeap(), HEAP_SAMPLE_MS); if (this.heapTimer && this.heapTimer.unref) this.heapTimer.unref(); }
+            catch (err) { this.heapTimer = undefined; }
+        }
         if (this.lag) return;
         try { this.lag = monitorEventLoopDelay({ resolution: 20 }); this.lag.enable(); }
         catch (err) { this.lag = undefined; }
@@ -326,10 +335,25 @@ export class PluginHost {
             plugin: pstatus
         };
     }
-    private heapNote(): any {
-        const used = process.memoryUsage().heapUsed;
-        const grown = typeof this.heapAtFirstLoad === 'number' ? used - this.heapAtFirstLoad : undefined;
-        return { usedMb: Math.round(used / 1048576), grownMb: typeof grown === 'number' ? Math.round(grown / 1048576) : undefined, restartAdvised: typeof grown === 'number' && this.reloads > 0 && grown > HEAP_WARN_BYTES };
+    // One heap sample (every HEAP_SAMPLE_MS); the samples of the last HEAP_FLOOR_MS are kept.
+    public sampleHeap(now: number = Date.now(), used: number = process.memoryUsage().heapUsed) {
+        this.heapSamples.push({ t: now, used: used });
+        while (this.heapSamples.length && this.heapSamples[0].t < now - HEAP_FLOOR_MS) this.heapSamples.shift();
+    }
+    // The heap now, its growth since the first load, and the growth that stayed: the lowest sample of the last HEAP_FLOOR_MS (once the samples cover that long).
+    // A restart is advised after a reload only when that floor is HEAP_WARN_BYTES above the first load: old builds kept alive, not a replay's working memory.
+    public heapNote(now: number = Date.now(), used: number = process.memoryUsage().heapUsed): any {
+        const base = this.heapAtFirstLoad;
+        const grown = typeof base === 'number' ? used - base : undefined;
+        const recent = this.heapSamples.filter(x => x.t >= now - HEAP_FLOOR_MS);
+        const covered = recent.length > 0 && now - recent[0].t >= HEAP_FLOOR_MS - HEAP_SAMPLE_MS;
+        const floor = covered ? Math.min(used, ...recent.map(x => x.used)) : undefined;
+        const kept = typeof base === 'number' && typeof floor === 'number' ? floor - base : undefined;
+        return {
+            usedMb: Math.round(used / 1048576), grownMb: typeof grown === 'number' ? Math.round(grown / 1048576) : undefined,
+            keptMb: typeof kept === 'number' ? Math.round(kept / 1048576) : undefined,
+            restartAdvised: typeof kept === 'number' && this.reloads > 0 && kept > HEAP_WARN_BYTES
+        };
     }
 
     // ------------------------------------------------------------ load, start, stop
