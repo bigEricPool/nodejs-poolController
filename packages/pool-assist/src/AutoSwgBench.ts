@@ -411,6 +411,23 @@ class AutoSwgBench {
         const cut = Date.now() - KEEP_MS;
         this.writeAllRows(name, this.readRows<any>(name).filter(r => r && r.t >= cut && keep(r)));
     }
+    // The same, from a queued job: the rows written a slice at a time with the event loop given back between slices, and the file written
+    // without holding it. 2026-12-07: the weekly trim of the 4.7 MB projection runs file, first due at the first check after a start, held njsPC
+    // about 1.7 s on the Pi in one go.
+    private async rewriteRowsAsync(name: string, keep: (r: any) => boolean) {
+        const cut = Date.now() - KEEP_MS;
+        const rows = this.readRows<any>(name).filter(r => r && r.t >= cut && keep(r));
+        await yieldIfDue();
+        const parts: string[] = [];
+        for (let i = 0; i < rows.length; i++) { parts.push(JSON.stringify(rows[i])); if ((i & 63) === 63) await yieldIfDue(); }
+        const file = dataFile(name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const nl = String.fromCharCode(10);
+        await fs.promises.writeFile(`${file}.tmp`, parts.join(nl) + (rows.length ? nl : ''), 'utf8');
+        await yieldIfDue();
+        fs.renameSync(`${file}.tmp`, file);
+        this.rowCache.set(name, rows);
+    }
     private writeAllRows(name: string, rows: any[]) {
         const file = dataFile(name);
         fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -734,7 +751,7 @@ class AutoSwgBench {
             }
             this.appendRows(FITS_FILE, rows);
             if (only) {
-                try { this.fcProjections(inp, rows, now, mine); }
+                try { await this.fcProjections(inp, rows, now, mine); }
                 catch (err) { logger.warn(`SWG Assist bench: the FC projections failed: ${err && err.message}`); }
                 return undefined;
             }
@@ -757,7 +774,7 @@ class AutoSwgBench {
             await yieldIfDue();
             await this.chemCheck(now);
             await yieldIfDue();
-            try { this.fcProjections(inp, rows, now, mine); }
+            try { await this.fcProjections(inp, rows, now, mine); }
             catch (err) { logger.warn(`SWG Assist bench: the FC projections failed: ${err && err.message}`); }
             this.lastCheck = now;
             this.lastError = undefined;
@@ -902,7 +919,8 @@ class AutoSwgBench {
     }
     // Each such variant's FC from the last reading through the check and FC_AHEAD_DAYS ahead, with the fits just frozen, appended to FC_RUNS_FILE.
     private fcTrimmedAt = 0;
-    private fcProjections(inp: ReturnType<AutoSwgBench['gatherInputs']>, fits: BenchFitRow[], now: number, which: (v: BenchVariant) => boolean = () => true, mark?: any, sink?: any[]) {
+    // Async: the event loop is given back between variants (2026-12-07: twenty variants in one go held njsPC 2.2 to 2.4 s on the Pi at each check).
+    private async fcProjections(inp: ReturnType<AutoSwgBench['gatherInputs']>, fits: BenchFitRow[], now: number, which: (v: BenchVariant) => boolean = () => true, mark?: any, sink?: any[]): Promise<void> {
         const last = inp.readings.filter(r => r.t <= now).pop();
         if (!last || now - last.t > FC_MAX_READING_AGE_DAYS * DAY_MS) return;
         const ahead = now + FC_AHEAD_DAYS * DAY_MS;
@@ -917,6 +935,7 @@ class AutoSwgBench {
         const out: any[] = [];
         for (const v of this.fcVariants()) {
             if (!which(v)) continue;
+            await yieldIfDue();
             const c = v.kind === 'live' ? recentClearness(inp.rows, now) : undefined;
             const fr: BenchFitRow | undefined = v.kind === 'live' ? Object.assign({ t: now, id: v.id, v: v.version }, typeof c === 'number' ? { clearness: Math.round(c * 1000) / 1000 } : {})
                 : fits.find(f => f.id === v.id && f.v === v.version);
@@ -966,7 +985,7 @@ class AutoSwgBench {
         if (mark) out.forEach(r => Object.assign(r, mark));
         if (sink) { sink.push(...out); return; }
         this.appendRows(FC_RUNS_FILE, out);
-        if (now - this.fcTrimmedAt > 7 * DAY_MS) { this.fcTrimmedAt = now; this.rewriteRows(FC_RUNS_FILE, r => r.run >= now - FC_KEEP_DAYS * DAY_MS); }
+        if (now - this.fcTrimmedAt > 7 * DAY_MS) { this.fcTrimmedAt = now; await this.rewriteRowsAsync(FC_RUNS_FILE, r => r.run >= now - FC_KEEP_DAYS * DAY_MS); }
     }
     // A redraw: each model's FC projection worked out again, on the fits frozen at a check and the inputs as they are now (the SWG % in force,
     // the saved forecast, the tests); no fit, no score, no advice. Without `since`: one run now, on the last check's fits. With `since`: the runs of
@@ -989,7 +1008,7 @@ class AutoSwgBench {
                     const latest = new Map<string, BenchFitRow>();
                     for (const f of fits) { const k = f.id + '|' + f.v, o = latest.get(k); if (!o || f.t >= o.t) latest.set(k, f); }
                     this.redrawState.total = 1;
-                    this.fcProjections(inp, Array.from(latest.values()), now, v => !v.retired, { redraw: true });
+                    await this.fcProjections(inp, Array.from(latest.values()), now, v => !v.retired, { redraw: true });
                     this.redrawState.done = 1;
                 }
                 else {
@@ -1000,7 +1019,7 @@ class AutoSwgBench {
                     const keep = this.readRows<any>(FC_RUNS_FILE).filter(r => !(r.kind === 'run' && r.run >= start && r.run <= now));
                     for (const t of times) {
                         const at = fits.filter(f => f.t === t);
-                        this.fcProjections(inp, at, t, v => !v.retired, { redraw: true }, out);
+                        await this.fcProjections(inp, at, t, v => !v.retired, { redraw: true }, out);
                         this.redrawState.done = (this.redrawState.done || 0) + 1;
                         await yieldIfDue();
                     }
@@ -1657,7 +1676,7 @@ class AutoSwgBench {
         };
         if (advice.level !== 'none') run.advice = { level: advice.level, at: advice.at, doseFlOz: advice.doseFlOz, doseNowFlOz: advice.doseNowFlOz, doseTo: advice.doseTo, reason: advice.reason, text: advice.text };
         this.appendRows(CHEM_RUNS_FILE, [run]);
-        if (Date.now() - this.chemTrimmedAt > 7 * DAY_MS) { this.chemTrimmedAt = Date.now(); this.rewriteRows(CHEM_RUNS_FILE, () => true); this.rewriteRows(CHEM_SCORES_FILE, () => true); }
+        if (Date.now() - this.chemTrimmedAt > 7 * DAY_MS) { this.chemTrimmedAt = Date.now(); await this.rewriteRowsAsync(CHEM_RUNS_FILE, () => true); await this.rewriteRowsAsync(CHEM_SCORES_FILE, () => true); }
     }
 
     // The pH tests since `since` worked out as if the bench had been running: each scored with the fits as of the last 10:00 or 22:00 check before it.
