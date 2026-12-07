@@ -116,9 +116,28 @@ describe('the check with an active model', () => {
         vi.setSystemTime(new Date());
         const base = await computeRecommendation(Object.assign({}, bandParams), HTML, [], undefined, archive);
         const out = await computeRecommendation(Object.assign({}, bandParams, { estimator: async (b: any) => chosen(b.fcNow, b.burnPerDay) }), HTML, [], undefined, archive);
-        const strip = (r: any) => { const c = Object.assign({}, r); delete c.control; delete c.rationale; delete c.bandReachAt; return c; };
+        const strip = (r: any) => { const c = Object.assign({}, r); delete c.control; delete c.rationale; delete c.bandReachAt; delete c.bandStepAt; return c; };
         vi.useRealTimers();
         expect(strip(out)).toEqual(strip(base));
+    }, 60000);
+    // 2026-12-07: the step to the maintenance % (if no check runs before it) waits for the projection to fall to the top of the range, not the point
+    // target's deadline a run period away
+    it('holding 0% above the range, the step waits for the line of the active model to reach the top of the range', async () => {
+        const now = Date.now();
+        const line = (pts: [number, number][]): EstimateChoice => Object.assign(chosen(14, 1.1), { points: pts.map(([h, fc]) => ({ t: now + h * H, fc: fc })) });
+        const hits = await computeRecommendation(Object.assign({}, bandParams, { estimator: async () => line([[6, 13.5], [30, 10.4], [42, 9.9], [60, 9.2]]) }), HTML, [], undefined, archive);
+        expect(hits.bandMode).toBe('coast');
+        expect(new Date(hits.bandStepAt!).getTime()).toBe(now + 42 * H);
+        // the line ends above the top: carried on at the model's burn (2 ppm over at 1.1 ppm/day is about 44 hours), but not past the 3-day limit of a test in range
+        const beyond = await computeRecommendation(Object.assign({}, bandParams, { estimator: async () => line([[6, 13.5], [30, 12.5], [48, 12]]) }), HTML, [], undefined, archive);
+        expect(new Date(beyond.bandStepAt!).getTime()).toBe(new Date(beyond.bandStaleAt!).getTime());
+        expect(new Date(beyond.bandStaleAt!).getTime()).toBe(lastFc.ts.getTime() + 3 * DAY);
+        // after a test above the range the hold may last 8 days after it, so the carried-on line decides
+        const longer = await computeRecommendation(Object.assign({}, bandParams, { band: Object.assign({}, bandParams.band, { highHoldDays: 8 }), estimator: async () => line([[6, 13.5], [30, 12], [48, 10.7]]) }), HTML, [], undefined,
+            Object.assign({}, archive, { fc: archive.fc.slice(0, -1).concat([{ ts: lastFc.ts, value: 16 }]) }));
+        const step = new Date(longer.bandStepAt!).getTime();
+        expect(step).toBeGreaterThan(now + 48 * H + 14 * H);
+        expect(step).toBeLessThan(now + 48 * H + 17 * H);
     }, 60000);
     it("Away protection's flat % is the model's maintenance % times the multiplier", async () => {
         const away = Object.assign({}, bandParams, { away: { active: true, normalTargetFc: 8.5, maintMultiplier: 1.5 } });

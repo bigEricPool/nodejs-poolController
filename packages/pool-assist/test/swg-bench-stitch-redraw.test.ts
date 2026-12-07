@@ -65,3 +65,22 @@ describe('a redraw', () => {
         expect(autoSwgBench.runStatus().queue).toEqual({ running: undefined, waiting: [] });
     });
 });
+
+// 2026-12-07: the first History load after a start read the 4.6 MB projection runs file in one go (0.8 to 0.9 s on the Pi); the queue now reads the
+// row files at start, a slice of lines at a time.
+describe('the row files read in the background at start', () => {
+    it('are in memory after warmRows, a cut-short line skipped, and the same as a direct read', async () => {
+        const h = testHost();
+        const fs = require('fs'), path = require('path');
+        const now = Date.now();
+        const lines = [] as string[];
+        for (let i = 0; i < 300; i++) lines.push(JSON.stringify({ t: now - i * H, kind: 'run', run: now - i * H, id: 'sun-45', v: 1, from: now - (i + 5) * H, points: [[now - i * H, 9]] }));
+        fs.writeFileSync(path.join(h.dataDir, 'autoSwgBenchFc.jsonl'), lines.join('\n') + '\n{"t": 1, "cut sh');
+        (autoSwgBench as any).rowCache.clear();   // a fresh start (the earlier tests here read the file)
+        expect(autoSwgBench.rowsCached('autoSwgBenchFc.jsonl')).toBe(false);
+        await autoSwgBench.warmRows();
+        expect(autoSwgBench.rowsCached('autoSwgBenchFc.jsonl')).toBe(true);
+        expect(autoSwgBench.fcRuns('sun-45', now - 400 * H, now).length).toBe(300);
+        expect(autoSwgBench.runStatus().queue).toEqual({ running: undefined, waiting: [] });
+    });
+});

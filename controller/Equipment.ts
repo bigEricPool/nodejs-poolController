@@ -2682,6 +2682,9 @@ export class AutoSwg extends EqItem {
         if (typeof this.data.bandIntegral === 'undefined') this.data.bandIntegral = true;
         // The old-reading bias scaled by where the last reading sat in the range (see SwgAssistBand.ts).
         if (typeof this.data.bandScaledBias === 'undefined') this.data.bandScaledBias = true;
+        // After a test above the top of the range, the hold at 0% lasts until the projection falls to the range, up to this many days after the test (see SwgAssistBand.ts
+        // BAND_HIGH_HOLD_DAYS; 0 turns it off and the usual 3-day limit applies).
+        if (typeof this.data.bandHighHoldDays === 'undefined') this.data.bandHighHoldDays = 8;
     }
     public get enabled(): boolean { return this.data.enabled; }
     public set enabled(val: boolean) { this.setDataVal('enabled', val); }
@@ -2779,6 +2782,8 @@ export class AutoSwg extends EqItem {
     public set bandIntegral(val: boolean) { this.setDataVal('bandIntegral', val); }
     public get bandScaledBias(): boolean { return this.data.bandScaledBias !== false; }
     public set bandScaledBias(val: boolean) { this.setDataVal('bandScaledBias', val); }
+    public get bandHighHoldDays(): number { return typeof this.data.bandHighHoldDays === 'number' ? this.data.bandHighHoldDays : 8; }
+    public set bandHighHoldDays(val: number) { const n = typeof val === 'number' ? val : parseFloat(val as any); this.setDataVal('bandHighHoldDays', isFinite(n) ? Math.min(21, Math.max(0, n)) : 8); }
     // The shadow model (SwgAssistShadow.ts): '' (off, the default), or a model.fc capability id with an optional ':variant'. Shadow only: it records
     // the % that model would have set and never sets the SWG.
     public get shadowModel(): string { return typeof this.data.shadowModel === 'string' ? this.data.shadowModel : ''; }
