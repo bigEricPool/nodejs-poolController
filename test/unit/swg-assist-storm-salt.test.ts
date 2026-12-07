@@ -122,6 +122,7 @@ describe('recentDrop after the salt settled (to 2026-12-07)', () => {
         const { SaltHistory } = await import('../../controller/AutoSwgSaltHistory') as any;
         const h = new SaltHistory();
         h.loaded = true;   // its own samples only, not the file the tests above saved
+        h.lastSave = Infinity;   // and no file writes as it records (a save every simulated half hour made the test slow)
         const steps: [string, number][] = [
             ['2026-11-12T00:00:00Z', 3300], ['2026-11-19T21:30:00Z', 3000], ['2026-11-21T11:57:00Z', 3100], ['2026-11-22T20:57:00Z', 3300],
             ['2026-11-27T12:00:00Z', 3400], ['2026-11-30T00:00:00Z', 3300], ['2026-12-03T00:00:00Z', 3200],
