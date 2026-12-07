@@ -49,7 +49,7 @@ import {
     solarTempSource, waterLogSource, waterTempSource as waterTempHoursSource, weatherSource as weatherHoursSource
 } from './sources';
 import {
-    BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, chlorinePpm,
+    BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, buildHourlyInputsSteps, chlorinePpm,
     assignTags, CyaSource, EXACT_VARIANT, migrateLiveVariant, moveLiveScores, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, InputStarts, inputStarts,
     Interval, intervalsFrom, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
     ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, swgPlanAt, plainPath, VARIANT_TAGS, warmSun
@@ -399,6 +399,8 @@ class AutoSwgBench {
                 if (!this.rowCache.has(name)) this.rowCache.set(name, rows);
                 await yieldIfDue();
             }
+            // and the year of hourly rows the CYA path and the water report are built on
+            try { await this.longRowsAsync(); } catch (err) { logger.warn(`SWG Assist bench: could not build the hourly rows: ${err && err.message}`); }
         });
     }
     public rowsCached(name: string): boolean { return this.rowCache.has(name); }
@@ -457,6 +459,7 @@ class AutoSwgBench {
         return r.value;
     }
     public async gatherInputsAsync(from: number, to: number): Promise<BenchInputs> {
+        await this.longRowsAsync();
         const g = this.gatherSteps(from, to);
         let r = g.next();
         while (!r.done) { await yieldIfDue(); r = g.next(); }
@@ -465,9 +468,9 @@ class AutoSwgBench {
     private *gatherSteps(from: number, to: number): Generator<void, BenchInputs, void> {
         const cfg: any = host().config.autoSwg();
         const gallons = cfg.gallons > 0 ? cfg.gallons : 0;
-        const sources = this.sourcesFor(from, to, true);
+        const sources = yield* this.sourcesSteps(from, to, true);
         yield;
-        const rows = buildHourlyInputs(sources, from, to, this.getSettings().geometry);
+        const rows = yield* buildHourlyInputsSteps(sources, from, to, this.getSettings().geometry);
         yield;
         const readings = archivedFcReadings().map(r => ({ t: r.ts.getTime(), fc: r.value })).filter(r => r.t >= from && r.t <= to);
         const c = this.cyaInputs(gallons);
@@ -490,33 +493,50 @@ class AutoSwgBench {
     }
     // What buildHourlyInputs reads for [from, to]. `withPlace` false leaves out the place, so no sun geometry is worked out (the long rows).
     private sourcesFor(from: number, to: number, withPlace: boolean): BenchSources {
+        const g = this.sourcesSteps(from, to, withPlace);
+        let r = g.next();
+        while (!r.done) r = g.next();
+        return r.value;
+    }
+    // The same in steps, yielding between the reads, so a queued job can give the event loop back between them (see longRowsAsync).
+    private *sourcesSteps(from: number, to: number, withPlace: boolean): Generator<void, BenchSources, void> {
         const cfg: any = host().config.autoSwg();
         const gallons = cfg.gallons > 0 ? cfg.gallons : 0;
         const id = typeof cfg.chlorinatorId === 'number' ? cfg.chlorinatorId : firstChlorinatorId();
         const chlor: any = typeof id === 'number' ? host().config.chlorinator(id) : undefined;
         const days = Math.ceil((Date.now() - from) / DAY_MS) + 2;
         const outputHours = typeof id === 'number' ? chlorinatorLog.read(days, Date.now(), id, firstChlorinatorId()) : [];
+        yield;
         let cycle: CycleContext | undefined;
         if (chlor && chlor.cycleHours > 0) {
             const events = chlorinatorPowerLog.read(days + 1, Date.now(), id).map(e => ({ t: new Date(e.t).getTime(), on: e.on }));
             if (events.length) cycle = { cycle: { cycleHours: chlor.cycleHours, restartsOnPower: chlor.cycleRestartsOnPower, burstFirst: chlor.burstFirst }, events: events, since: events[0].t, pctAt: pctAtFromHours(outputHours) };
         }
+        yield;
         const own: SwgEntry[] = toLocalSwgEntries(readAutoSwgHistory()).map(e => ({ ts: new Date(e.ts).getTime(), ppmPerDay: e.ppmPerDay, hrs: e.hrs, pct: e.pct }));
+        yield;
         const pm: SwgEntry[] = archivedSwgEvents().map(e => ({ ts: e.ts.getTime(), ppmPerDay: e.ppmPerDay, hrs: e.hrs, pct: e.pct }));
+        const swgEntries = mergeSwgEntries(own, pm).filter((e: any) => !(e.ts > to));
+        const chlorine = cfg.creditChlorineAdditions === false ? [] : archivedChlorineAdditions().filter(a => a.ts.getTime() <= to).map(a => ({ ts: a.ts.getTime(), ppm: chlorinePpm(a.percent, a.ml, gallons) }));
+        yield;
+        const weather = fromSource('weather', weatherSource(), from - DAY_MS, to);
+        yield;
+        const waterTemp = fromSource('water temperature', waterTempSource(), from, to);
+        yield;
+        const pump = fromSource('pump', pumpSource(), from, to);
+        yield;
+        // each day's median at the middle of its 24 hours (daily() dates are the ISO end of each block)
+        const salt = saltHistory.daily(days).map(d => ({ t: new Date(d.date).getTime() - DAY_MS / 2, ppm: d.median })).filter(d => isFinite(d.t));
+        yield;
+        const ph = chemFromEntries(readPoolMathArchive().entries).ph.map(p => ({ t: p.t, v: p.v }));
+        const solarTemp = fromSource('solar sensor', hoursFn<any>(solarTempSource()), from - HOUR_MS, to);
+        yield;
         const loc: any = host().config.location();
         return {
             lat: withPlace && loc && typeof loc.latitude === 'number' ? loc.latitude : undefined, lon: withPlace && loc && typeof loc.longitude === 'number' ? loc.longitude : undefined,
             gallons: gallons, cellLbsPerDay: chlor ? chlor.cellLbsPerDay : (cfg.swgLbsPerDay || 0),
             // what was logged by `to` only: a check works from what was known when it was triggered, not from a % or an addition logged during it
-            outputHours: outputHours, cycle: cycle, swgEntries: mergeSwgEntries(own, pm).filter((e: any) => !(e.ts > to)),
-            chlorine: cfg.creditChlorineAdditions === false ? [] : archivedChlorineAdditions().filter(a => a.ts.getTime() <= to).map(a => ({ ts: a.ts.getTime(), ppm: chlorinePpm(a.percent, a.ml, gallons) })),
-            weather: fromSource('weather', weatherSource(), from - DAY_MS, to),
-            waterTemp: fromSource('water temperature', waterTempSource(), from, to),
-            pump: fromSource('pump', pumpSource(), from, to),
-            // each day's median at the middle of its 24 hours (daily() dates are the ISO end of each block)
-            salt: saltHistory.daily(days).map(d => ({ t: new Date(d.date).getTime() - DAY_MS / 2, ppm: d.median })).filter(d => isFinite(d.t)),
-            ph: chemFromEntries(readPoolMathArchive().entries).ph.map(p => ({ t: p.t, v: p.v })),
-            solarTemp: fromSource('solar sensor', hoursFn<any>(solarTempSource()), from - HOUR_MS, to)
+            outputHours: outputHours, cycle: cycle, swgEntries: swgEntries, chlorine: chlorine, weather: weather, waterTemp: waterTemp, pump: pump, salt: salt, ph: ph, solarTemp: solarTemp
         };
     }
 
@@ -524,15 +544,33 @@ class AutoSwgBench {
     // to now, whatever window a caller works on, so the check, the summary, the route and a replay all see the same path. Kept for the hour. No sun
     // geometry is worked out for them: only the rain, salt, water temperature, pump time and cell output are read.
     private longCache: { hour: number; from: number; rows: BenchHour[] } | undefined;
-    public longRows(now: number = Date.now()): { from: number; rows: BenchHour[] } {
+    private longKey(now: number): { hour: number; from: number } {
         const hour = Math.floor(now / HOUR_MS);
         const cut = now - LONG_DAYS * DAY_MS;
         const oldest = archivedCyaReadings().map(r => r.ts.getTime()).filter(t => t >= cut).reduce((m, t) => Math.min(m, t), now - 60 * DAY_MS);
-        const from = Math.floor((oldest - DAY_MS) / HOUR_MS) * HOUR_MS;
-        if (this.longCache && this.longCache.hour === hour && this.longCache.from === from) return this.longCache;
-        const to = hour * HOUR_MS;
-        const rows = buildHourlyInputs(this.sourcesFor(from, to, false), from, to, this.getSettings().geometry);
-        this.longCache = { hour: hour, from: from, rows: rows };
+        return { hour: hour, from: Math.floor((oldest - DAY_MS) / HOUR_MS) * HOUR_MS };
+    }
+    public longRows(now: number = Date.now()): { from: number; rows: BenchHour[] } {
+        const k = this.longKey(now);
+        if (this.longCache && this.longCache.hour === k.hour && this.longCache.from === k.from) return this.longCache;
+        const to = k.hour * HOUR_MS;
+        const rows = buildHourlyInputs(this.sourcesFor(k.from, to, false), k.from, to, this.getSettings().geometry);
+        this.longCache = { hour: k.hour, from: k.from, rows: rows };
+        return this.longCache;
+    }
+    // The same, built by a queued job a step at a time with the event loop given back between steps, and kept for the hour as longRows keeps it, so the
+    // request or check that needs it next finds it built (2026-12-07: built in one go on the first water report after a start, it held njsPC 1.4 s on the Pi).
+    public async longRowsAsync(now: number = Date.now()): Promise<{ from: number; rows: BenchHour[] }> {
+        const k = this.longKey(now);
+        if (this.longCache && this.longCache.hour === k.hour && this.longCache.from === k.from) return this.longCache;
+        const to = k.hour * HOUR_MS;
+        const gs = this.sourcesSteps(k.from, to, false);
+        let s = gs.next();
+        while (!s.done) { await yieldIfDue(); s = gs.next(); }
+        const gr = buildHourlyInputsSteps(s.value, k.from, to, this.getSettings().geometry);
+        let r = gr.next();
+        while (!r.done) { await yieldIfDue(); r = gr.next(); }
+        this.longCache = { hour: k.hour, from: k.from, rows: r.value };
         return this.longCache;
     }
 
@@ -1547,7 +1585,7 @@ class AutoSwgBench {
     private enqueueWater(days: number): Promise<void> {
         return this.enqueue(`water ${days}`, async () => {
             const now = Date.now(), version = this.waterVersion;
-            this.longRows(now);
+            await this.longRowsAsync(now);
             await yieldIfDue();
             const value = this.waterReport(days, now);
             if (this.waterCache.size > 8) this.waterCache.clear();

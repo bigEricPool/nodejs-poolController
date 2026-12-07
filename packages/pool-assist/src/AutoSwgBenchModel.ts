@@ -306,6 +306,14 @@ export function poundsToPpm(pounds: number, gallons: number): number { return ga
 
 // The hours that end after `from` and at or before `to`, oldest first. The geometry decides the share of the sun on the water, the place the sun.
 export function buildHourlyInputs(src: BenchSources, from: number, to: number, geometry: BenchGeometry = DEFAULT_GEOMETRY): BenchHour[] {
+    const g = buildHourlyInputsSteps(src, from, to, geometry);
+    let r = g.next();
+    while (!r.done) r = g.next();
+    return r.value;
+}
+// The same in steps: it yields between its passes and every few hundred hours inside the long ones, so a queued job can give the event loop back
+// (2026-12-07: the year of long rows, built in one go, held njsPC about 1.4 s on the Pi at the first water report after a start).
+export function* buildHourlyInputsSteps(src: BenchSources, from: number, to: number, geometry: BenchGeometry = DEFAULT_GEOMETRY): Generator<void, BenchHour[], void> {
     const first = Math.floor(from / HOUR_MS) * HOUR_MS + HOUR_MS, last = Math.floor(to / HOUR_MS) * HOUR_MS;
     const rows: BenchHour[] = [];
     const index = new Map<number, BenchHour>();
@@ -318,7 +326,9 @@ export function buildHourlyInputs(src: BenchSources, from: number, to: number, g
             r.clear = sun.clear;
         }
         rows.push(r); index.set(t, r);
+        if ((rows.length & 511) === 0) yield;
     }
+    yield;
     // the cell: each logged hour (keyed by its start) through the base's count, which counts an hour once from all its lines (an njsPC
     // restart splits an hour into two or three); the hours before the log from the SWG entries
     let logStart = Infinity;
@@ -331,12 +341,15 @@ export function buildHourlyInputs(src: BenchSources, from: number, to: number, g
         const list = linesByHour.get(start);
         if (list) list.push(h); else linesByHour.set(start, [h]);
     }
+    let n = 0;
     for (const [start, lines] of Array.from(linesByHour.entries())) {
         const r = index.get(start + HOUR_MS);
         const u = host().shared.cellUsageSince(lines, start, src.cellLbsPerDay, src.cycle, to);
         r.gen += poundsToPpm(u.pounds, src.gallons);
         r.genFrom = 'log';
+        if ((++n & 127) === 0) yield;
     }
+    yield;
     const entries = (src.swgEntries || []).filter(e => e && isFinite(e.ts)).sort((a, b) => a.ts - b.ts);
     if (entries.length) {
         let k = 0;
@@ -359,6 +372,7 @@ export function buildHourlyInputs(src: BenchSources, from: number, to: number, g
         const r = index.get(Math.ceil(c.ts / HOUR_MS) * HOUR_MS);
         if (r) r.gen += c.ppm;
     }
+    yield;
     // weather: the hour's sun and clearness, and the rain from the day's running total (it starts again at the station's local midnight)
     let prevDay: string | undefined, prevTotal = 0;
     for (const w of (src.weather || []).slice().sort((a, b) => a.t - b.t)) {
@@ -379,6 +393,7 @@ export function buildHourlyInputs(src: BenchSources, from: number, to: number, g
         const cl = typeof w.clearnessMean === 'number' ? w.clearnessMean : w.clearness;
         if (typeof cl === 'number') r.clearness = cl;
     }
+    yield;
     for (const x of src.waterTemp || []) { const r = index.get(Math.floor(x.t / HOUR_MS) * HOUR_MS + HOUR_MS); if (r && typeof x.v === 'number') r.temp = x.v; }
     for (const x of src.pump || []) { const r = index.get(Math.floor(x.t / HOUR_MS) * HOUR_MS + HOUR_MS); if (r) r.pumpSec = (r.pumpSec || 0) + x.seconds; }
     for (const x of src.solarTemp || []) {
@@ -388,6 +403,7 @@ export function buildHourlyInputs(src: BenchSources, from: number, to: number, g
         if (typeof x.solarHi === 'number') r.solarTHi = x.solarHi;
         if (typeof x.air === 'number') r.airLocal = x.air;
     }
+    yield;
     // the pH: the newest test at or before the middle of the hour
     const phs = (src.ph || []).filter(p => p && isFinite(p.t) && typeof p.v === 'number' && isFinite(p.v)).sort((a, b) => a.t - b.t);
     if (phs.length) {
