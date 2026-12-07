@@ -89,6 +89,10 @@ export class PluginHost {
     private reloading = false;
     private heapAtFirstLoad: number | undefined;
     private heapSamples: { t: number; used: number }[] = [];
+    // The heap the plugin settles at: the lowest sample of its second HEAP_FLOOR_MS after the first load, once its files are read into memory (2026-12-07: the
+    // bench keeps its row files in memory, some 40 MB, read in the background after a start, and against the heap at the first load that looked like a leak).
+    private firstLoadAt: number | undefined;
+    private heapSettled: number | undefined;
     private heapTimer: any;
     private lag: IntervalHistogram | undefined;
     private worstBlock: { ms: number; what: string; at: string } | undefined;
@@ -339,12 +343,17 @@ export class PluginHost {
     public sampleHeap(now: number = Date.now(), used: number = process.memoryUsage().heapUsed) {
         this.heapSamples.push({ t: now, used: used });
         while (this.heapSamples.length && this.heapSamples[0].t < now - HEAP_FLOOR_MS) this.heapSamples.shift();
+        if (typeof this.heapSettled !== 'number' && typeof this.firstLoadAt === 'number' && now - this.firstLoadAt >= 2 * HEAP_FLOOR_MS) {
+            const second = this.heapSamples.filter(x => x.t >= this.firstLoadAt! + HEAP_FLOOR_MS);
+            if (second.length) this.heapSettled = Math.min(...second.map(x => x.used));
+        }
     }
-    // The heap now, its growth since the first load, and the growth that stayed: the lowest sample of the last HEAP_FLOOR_MS (once the samples cover that long).
-    // A restart is advised after a reload only when that floor is HEAP_WARN_BYTES above the first load: old builds kept alive, not a replay's working memory.
+    // The heap now, its growth since the first load, and the growth that stayed: the lowest sample of the last HEAP_FLOOR_MS (once the samples cover that long)
+    // against the heap the plugin settled at (heapSettled; nothing before that is known). A restart is advised after a reload only when that floor is
+    // HEAP_WARN_BYTES above it: old builds kept alive, not a replay's working memory or the bench's files in memory.
     public heapNote(now: number = Date.now(), used: number = process.memoryUsage().heapUsed): any {
-        const base = this.heapAtFirstLoad;
-        const grown = typeof base === 'number' ? used - base : undefined;
+        const grown = typeof this.heapAtFirstLoad === 'number' ? used - this.heapAtFirstLoad : undefined;
+        const base = this.heapSettled;
         const recent = this.heapSamples.filter(x => x.t >= now - HEAP_FLOOR_MS);
         const covered = recent.length > 0 && now - recent[0].t >= HEAP_FLOOR_MS - HEAP_SAMPLE_MS;
         const floor = covered ? Math.min(used, ...recent.map(x => x.used)) : undefined;
@@ -387,7 +396,7 @@ export class PluginHost {
             this.release(inst);
             throw err;
         }
-        if (typeof this.heapAtFirstLoad !== 'number') this.heapAtFirstLoad = process.memoryUsage().heapUsed;
+        if (typeof this.heapAtFirstLoad !== 'number') { this.heapAtFirstLoad = process.memoryUsage().heapUsed; this.firstLoadAt = Date.now(); }
         this.deps.logger.info(`${this.deps.name} ${inst.manifest.version}${inst.manifest.commit ? ` (${String(inst.manifest.commit).slice(0, 8)})` : ''} started from ${from}.`);
     }
     private release(inst: Instance) {
