@@ -143,6 +143,8 @@ export async function start(api: HostApi): Promise<void> {
     api.backup.declareFiles(BACKUP_FILES);
     registerModules();
     autoSwgBench.gate = benchGate;
+    // the row files read in the background, so the first History load or scoreboard does not read them in one go
+    void autoSwgBench.warmRows();
     started = api.now();
 }
 

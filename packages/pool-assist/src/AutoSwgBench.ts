@@ -370,6 +370,34 @@ class AutoSwgBench {
         }
         return rows.map(r => r && typeof r === 'object' ? Object.assign({}, r) : r) as T[];
     }
+    // At start: the row files read into memory by the queue, a slice of lines at a time with the event loop given back between slices, so the first
+    // request that needs one (the History panel's model lines, the scoreboard) finds it already read. Before, that request read and parsed the file in one
+    // go: on the Pi the 4.6 MB projection runs file held njsPC 0.8 to 0.9 s on the first History load after each start (2026-12-06). A file read
+    // meanwhile by a request is left as that read it; writes come from queued jobs, which wait for this one.
+    public warmRows(): Promise<void> {
+        return this.enqueue('warm', async () => {
+            for (const name of [FC_RUNS_FILE, SCORES_FILE, FITS_FILE, CHEM_SCORES_FILE, CHEM_RUNS_FILE, CYA_FILE]) {
+                if (this.rowCache.has(name)) continue;
+                let text = '';
+                try { text = await fs.promises.readFile(dataFile(name), 'utf8'); }
+                catch (err) { if (err && err.code !== 'ENOENT') logger.warn(`SWG Assist bench: could not read ${name}: ${err.message}`); }
+                await yieldIfDue();
+                const rows: any[] = [];
+                let at = 0, n = 0;
+                while (at < text.length) {
+                    let end = text.indexOf(String.fromCharCode(10), at);
+                    if (end < 0) end = text.length;
+                    const line = text.slice(at, end);
+                    at = end + 1;
+                    if (line.trim()) { try { rows.push(JSON.parse(line)); } catch (err) { /* a line cut short by a power loss */ } }
+                    if ((++n & 63) === 0) await yieldIfDue();
+                }
+                if (!this.rowCache.has(name)) this.rowCache.set(name, rows);
+                await yieldIfDue();
+            }
+        });
+    }
+    public rowsCached(name: string): boolean { return this.rowCache.has(name); }
     private appendRows(name: string, rows: any[]) {
         if (!rows.length) return;
         const file = dataFile(name);
