@@ -609,7 +609,7 @@ export interface BenchVariant {
     steadyFc?: boolean;         // plain and model: the steady burn is per ppm of FC (b x FC a day) instead of a flat b a day; a plain variant's average
                                 // is then the consumption over the FC-days of its window (plainRate), and the projection follows FC hour by hour.
                                 // copy: SWG Assist's burn average divided by the mean FC of its window (windowFc) and burned per ppm of FC hour by
-                                // hour (livePath fcRef); everything else is SWG Assist's own calculation. A bench test: it cannot drive SWG Assist
+                                // hour (livePath fcRef); everything else is SWG Assist's own calculation. Like any model it can be the active, backup or shadow model
 }
 
 // SWG Assist's own projection, exactly as it logged it (its projected FC points and the numbers of its calculation): the exact model. Model a
@@ -647,8 +647,8 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     { id: 'plain14-fc-dil', version: 1, kind: 'plain', windowDays: 14, steadyFc: true, dilution: true, label: '14-day average per ppm of FC plus the water balance' },
     { id: 'sun-cya-30-fcsteady', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 30, ridge: 0.5, fcPath: 'model', cya: 'path', steadyFc: true, label: 'Pool sun x FC/CYA plus a steady burn per ppm of FC, 30-day fit' },
     // 2026-12-08: model a's replay misses ran with the FC it started from (correlation -0.50 between the start FC and the miss a day over 76 tests):
-    // its one burn rate is too high at low FC and too low at high FC. The same calculation with its burn per ppm of FC, as a bench test.
-    { id: 'live-fc', version: 1, kind: 'copy', steadyFc: true, label: 'SWG Assist\'s own calculation with its burn per ppm of FC (a bench test)' },
+    // its one burn rate is too high at low FC and too low at high FC. The same calculation with its burn per ppm of FC.
+    { id: 'live-fc', version: 1, kind: 'copy', steadyFc: true, label: 'SWG Assist\'s own calculation with its burn per ppm of FC' },
     // 2026-11-22: SWG Assist's own projection as a model of its own, a step toward choosing the model SWG Assist uses
     { id: EXACT_VARIANT, version: 1, kind: 'live', label: 'SWG Assist\'s projection as it ran (the built-in calculation or the active model in use at each check)' },
 ];

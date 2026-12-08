@@ -248,6 +248,12 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
             await autoSwgBench.onCheck(now + 2 * 3600000);
             expect(fitted).toEqual(expect.arrayContaining(['plain14', 'plain7', 'live']));
             expect((await autoSwgBench.estimateAt(now, EXACT_VARIANT)).unavailable).toMatch(/SWG Assist's own projection/);
+            // the per-FC copy can drive SWG Assist like any model: its burn is the calculation's at the FC now, per ppm of its window's mean FC
+            const ef = await autoSwgBench.estimateAt(now + 3 * 3600000, 'live-fc');
+            expect(ef.unavailable).toBeUndefined();
+            const ffit = bench.readRows('autoSwgBenchFits.jsonl').filter((r: any) => r.id === 'live-fc').pop().fit;
+            expect(typeof ffit.fcRef).toBe('number');
+            expect(ef.burnPerDay).toBeCloseTo(Math.round(1.7 * ffit.fcNow / ffit.fcRef * 100) / 100, 2);
             expect((await autoSwgBench.estimateAt(now, 'nope')).unavailable).toMatch(/no model nope/);
             s.enabled = false;
             expect((await autoSwgBench.estimateAt(now, 'plain14')).unavailable).toMatch(/off/);
@@ -303,8 +309,8 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         bench.gatherInputsAsync = async () => inp;
         try {
             const vs = autoSwgBench.getSettings().variants;
-            const plain = vs.find(v => v.id === 'plain14')!, copyV = vs.find(v => v.id === 'live')!;
-            const fits = (await Promise.all([plain, copyV].map(v => bench.fitAt(v, inp, now, false)))).filter((x: any) => x);
+            const plain = vs.find(v => v.id === 'plain14')!, copyV = vs.find(v => v.id === 'live')!, copyFc = vs.find(v => v.id === 'live-fc')!;
+            const fits = (await Promise.all([plain, copyV, copyFc].map(v => bench.fitAt(v, inp, now, false)))).filter((x: any) => x);
             bench.appendRows('autoSwgBenchFits.jsonl', fits);
             const times = [last.t - H, now - 3 * H, now - H, now];
             // the plain average: its path from the test with the rate frozen at the check
@@ -315,6 +321,13 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
             expect(got[2].fc).toBeCloseTo(pts[pts.length - 1][1], 2);
             // the copy: SWG Assist's own calculation at each time (the stand-in gives 8.1)
             expect(((await autoSwgBench.lineAt('live', copyV.version, now, [now - H, now])) as any).map((p: any) => p.fc)).toEqual([8.1, 8.1]);
+            // the per-FC copy: the same line moved by the per-FC burn, so at the check it is the FC its fit froze (not the calculation's 8.1)
+            const fcFit = fits.find((f: any) => f.id === 'live-fc').fit;
+            const lf: any = await autoSwgBench.lineAt('live-fc', copyFc.version, now, [last.t, now]);
+            expect(lf.unavailable).toBeUndefined();
+            expect(lf[0]).toEqual({ t: last.t, fc: last.fc });
+            expect(lf[1].fc).toBeCloseTo(fcFit.fcNow, 2);
+            expect(lf[1].fc).not.toBeCloseTo(8.1, 2);
             // no fit from that check, or SWG Assist's own projection: why not
             expect(((await autoSwgBench.lineAt('plain14', plain.version, now - H, [now])) as any).unavailable).toMatch(/no fit/);
             expect(((await autoSwgBench.lineAt('plain14', plain.version + 1, now, [now])) as any).unavailable).toMatch(/no fit/);

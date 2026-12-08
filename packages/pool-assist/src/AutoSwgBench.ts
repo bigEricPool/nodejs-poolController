@@ -789,7 +789,6 @@ class AutoSwgBench {
         const v = s.variants.find(x => x.id === variant && !x.retired);
         if (!v) return { unavailable: `the bench has no model ${variant} (or it is retired)` };
         if (v.kind === 'live') return { unavailable: `${variant} is SWG Assist's own projection, so it cannot stand in for it` };
-        if (v.kind === 'copy' && v.steadyFc) return { unavailable: `${variant} is a bench test of SWG Assist's calculation with its burn per ppm of FC; it cannot drive SWG Assist` };
         let failed: string | undefined;
         await this.enqueue(`estimate ${v.id}`, async () => { failed = await this.runCheck(asOf, { only: [v.id] }); });
         if (!this.estimated || Math.abs(asOf - this.estimated.at) >= ESTIMATE_COVERS_MS) this.estimated = { at: asOf, ids: new Set<string>() };
@@ -902,14 +901,21 @@ class AutoSwgBench {
         if (!start) return { unavailable: `the test ${variant}'s run started from is not in the inputs` };
         const at = want.filter(t => t >= start.t);
         const out: { t: number; fc: number }[] = [];
-        if (v.kind === 'copy' && v.steadyFc) return { unavailable: `${variant} is a bench test; it cannot drive SWG Assist` };
         if (v.kind === 'copy') {
             const proj = this.projectorFor(inp);
+            // the per-FC copy: SWG Assist's own line moved by what the burn per ppm of FC changes since the test (as its scores and runs are)
+            const ref = v.steadyFc ? (typeof fit.fit.fcRef === 'number' ? fit.fit.fcRef : this.copyFcRef(inp, start.t)) : undefined;
+            if (v.steadyFc && typeof ref !== 'number') return { unavailable: `${variant} has no mean FC for its burn window at the test it started from` };
             if (!proj) return { unavailable: 'SWG Assist\'s calculation is not set up yet' };
             for (const t of at) {
-                const p = t === start.t ? { fc: start.fc, reading: { t: start.t } } : await proj(t, start.t + 1000);
+                const p: any = t === start.t ? { fc: start.fc, reading: { t: start.t } } : await proj(t, start.t + 1000);
                 if (!p || p.reading.t !== start.t) continue;
-                const fc = p.fc + (v.dilution && t > start.t ? this.liveDilutionAdj(inp, start.t, start.fc, t) : 0);
+                let fc = p.fc + (v.dilution && t > start.t ? this.liveDilutionAdj(inp, start.t, start.fc, t) : 0);
+                if (typeof ref === 'number' && t > start.t) {
+                    const d = this.copyFcDelta(inp, p.burn, p.weight, ref, start.t, start.fc, t);
+                    if (typeof d !== 'number') continue;
+                    fc += d;
+                }
                 out.push({ t: t, fc: Math.round(Math.max(0, fc) * 100) / 100 });
                 await yieldIfDue();
             }
