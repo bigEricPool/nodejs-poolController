@@ -17,17 +17,22 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 // The conditions log: every input a model of the pool may read, from every sensor, in every state, with the states themselves, so a reading can be
-// read later for what it was. It began (2026-11) as an hourly record of the solar and air sensors for the SWG Assist bench; those first lines
-// ({ t, n, solar, solarHi, air }) stay valid and every line still carries those fields.
+// read later for what it was. It began (2026-11) as an hourly record of the solar (array) and air sensors for the SWG Assist bench; those first
+// lines ({ t, n, solar, solarHi, air }) stay valid and every line still carries those fields.
+//
+// The pool's sensors (user, 2026-12-08): water (water1) is the pool's temperature whenever the pump runs; air is right at any time; solar is the
+// array sensor, a black sensor mounted beside the collectors that stands in for the array's temperature as if no water flowed through it (right at
+// any time, as what it is: not the air, not the water); the solar return (solar2 here, the sensor named by controller.solar.returnSensor) is the
+// water coming back from the collectors, right only while the solar valve is open and the water has settled.
 //
 // Sampled every SAMPLE_MS (ConditionSample, built from njsPC's state by ConditionSample.ts), summed over the hour, and written as one line of
 // data/sensorHistoryHourly.jsonl when the hour is over:
 //   t        the hour's start (ms)                n    samples          sec   seconds watched (njsPC running: 3600 for a whole hour)
 //   solar, solarHi, air                          the solar sensor's mean and high and the air sensor's mean, in F, over all readings (as before)
 //   v        2 for a line written by this version (the fields below)
-//   temps    each temperature sensor (water1, water2, solar, solar2, air): { n, avg, min, max } in F, and for a sensor whose reading depends on a
-//            state the same split by that state: a water sensor reads the pool only with flow ({ flow, still }), a solar sensor reads the water
-//            while solar runs and the roof air by the collectors while it does not ({ solarOn, solarOff }).
+//   temps    each temperature sensor (water1, water2, solar, solar2, air): { n, avg, min, max } in F, and for a sensor that reads what it is
+//            meant to only with water flowing past it, the same split: { flow, still } (ConditionSample.flowAt: the water sensor while a pump
+//            runs, the solar return while the valve is open and settled).
 //   on       seconds each state was on in the hour: body<id>, circuit<id>, feature<id>, group<id>, pump<id>.r<relay>, heater<id>,
 //            heater<id>.cool, solar (any solar heater running), chlor<id>.power, chlor<id>.answering, rem.<server> (njsPC connected to it),
 //            weather (the weather station was read without error). A state never known in the hour is left out; known and off is 0.
@@ -71,8 +76,7 @@ export interface SensorHour {
 // One sample of the conditions. Temperatures in F (the caller converts C); undefined is not known.
 export interface ConditionSample {
     temps: { [sensor: string]: number | undefined };
-    flow?: boolean;                                    // water is moving through the sensors (a pump runs)
-    solarOn?: boolean;                                 // a solar heater runs (the solar sensors read the water)
+    flowAt?: { [sensor: string]: boolean };          // for a sensor that needs water flowing past it: whether it does now (see splitOf)
     on: { [state: string]: boolean | undefined };
     speed?: { [pump: string]: { id: number; watts: number } };
     chlor?: { [id: string]: { set?: number; tgt?: number; out?: number; st?: number; salt?: number } };
@@ -81,11 +85,10 @@ export interface ConditionEvent { t: string; k?: string; on?: boolean; ev?: stri
 
 const usable = (x: any): x is number => typeof x === 'number' && isFinite(x) && x > -40 && x < 200;
 const num = (x: any): x is number => typeof x === 'number' && isFinite(x);
-// The state that decides what a sensor reads: water sensors read the pool only with flow, solar sensors read water while solar runs.
+// The split of a sensor's reading: 'flow' when water flows past a sensor that needs it, 'still' when not, undefined for a sensor right at any time.
 export function splitOf(sensor: string, s: ConditionSample): string | undefined {
-    if (/^water/.test(sensor)) return typeof s.flow === 'boolean' ? (s.flow ? 'flow' : 'still') : undefined;
-    if (/^solar/.test(sensor)) return typeof s.solarOn === 'boolean' ? (s.solarOn ? 'solarOn' : 'solarOff') : undefined;
-    return undefined;
+    const f = s.flowAt ? s.flowAt[sensor] : undefined;
+    return typeof f === 'boolean' ? (f ? 'flow' : 'still') : undefined;
 }
 
 interface StatAcc { n: number; sum: number; min: number; max: number; }
@@ -384,8 +387,8 @@ export class SensorHistory {
         return evs.filter(e => { const t = Date.parse(e.t); return t >= from && t < to; }).sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
     }
     // The hours for the bench: each logged hour, with solarRunSec (seconds a solar heater ran; from the hour itself, else from the state lines,
-    // the rebuilt ones included) and solarIdle (the solar sensor's mean while solar did not run, when the hour has it).
-    public benchHours(from: number, to: number): (SensorHour & { solarRunSec?: number; solarIdle?: number })[] {
+    // the rebuilt ones included). The array sensor (solar) and the air sensor are right in every state, so they are given as they are.
+    public benchHours(from: number, to: number): (SensorHour & { solarRunSec?: number })[] {
         const rows = this.hours(from, to);
         const old = rows.filter(r => !r.on || typeof r.on.solar !== 'number');
         // only the span of the hours that need it (from and to can be open-ended)
@@ -398,8 +401,6 @@ export class SensorHistory {
             if (num(r.air)) x.air = r.air;
             const run = r.on && typeof r.on.solar === 'number' ? r.on.solar : fromEvents.get(r.t);
             if (num(run)) x.solarRunSec = run;
-            const idle = r.temps && r.temps.solar && r.temps.solar.solarOff;
-            if (idle && idle.n > 0) x.solarIdle = idle.avg;
             return x;
         });
     }

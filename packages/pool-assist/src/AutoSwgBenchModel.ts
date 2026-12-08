@@ -269,9 +269,8 @@ export interface BenchSources {
     pump: BenchPumpHour[];
     salt: { t: number; ppm: number }[];
     ph?: { t: number; v: number }[];           // PoolMath's pH tests
-    // njsPC's solar and air sensors, hourly (t the start of the hour); solarRunSec the seconds solar ran in the hour, solarIdle the solar sensor's
-    // mean while it did not (see mergeSolarSensor)
-    solarTemp?: { t: number; solar?: number; solarHi?: number; air?: number; solarRunSec?: number; solarIdle?: number }[];
+    // njsPC's solar array and air sensors, hourly (t the start of the hour); solarRunSec the seconds solar ran in the hour, where known
+    solarTemp?: { t: number; solar?: number; solarHi?: number; air?: number; solarRunSec?: number }[];
 }
 
 // One hour of inputs. `t` is the END of the hour (as the weather log keys its hours). Sunlight is W/m2, the hour's mean.
@@ -293,12 +292,12 @@ export interface BenchHour {
     wind?: number;
     dil?: number;           // the hour's concentration factor from the water balance (rain and added water below 1, evaporation above 1)
     ph?: number;            // the newest PoolMath pH test at or before the hour (held: nothing between tests is modelled, so no look-ahead)
-    solarT?: number;        // the solar temperature sensor (rooftop air by the collectors), the hour's mean and high, and the pool's own air sensor (shaded), F
+    solarT?: number;        // the solar temperature sensor (a black sensor beside the collectors), the hour's mean and high, and the pool's own air sensor (shaded), F
     solarTHi?: number;
     airLocal?: number;
     airFill?: number;       // no pool air reading: the station's air moved by the median difference of the hours with both (fillSensorGaps)
     solarFill?: number;     // a daylight hour with no solar sensor reading: the solar excess (F) estimated from the station's sun (fillSensorGaps)
-    solarRunSec?: number;   // the seconds solar ran in the hour, where known (the solar sensor then reads the water: see mergeSolarSensor)
+    solarRunSec?: number;   // the seconds solar ran in the hour, where known (for the coverage report; the array and air sensors are right either way)
 }
 
 // Liquid chlorine: ppm that `ml` of a `percent` solution adds to `gallons`.
@@ -422,18 +421,13 @@ export function* buildHourlyInputsSteps(src: BenchSources, from: number, to: num
     return rows;
 }
 
-// The solar sensor reads the roof air by the collectors while solar is off and the water while solar runs, so an hour's reading is taken as the
-// roof air only where it is: the mean of the readings while solar did not run when the conditions log has it (solarIdle), else the hour's mean when
-// solar ran at most SOLAR_RUN_MAX_SEC of it (or whether it ran is not known: the hours before the log kept it and the solar log rebuilt nothing).
-// An hour solar ran longer with no idle readings has no solar reading (fillSensorGaps may fill it). The air sensor reads the shaded air in every state.
-export const SOLAR_RUN_MAX_SEC = 300;
-export function mergeSolarSensor(r: BenchHour, x: { solar?: number; solarHi?: number; air?: number; solarRunSec?: number; solarIdle?: number }): void {
-    const ran = typeof x.solarRunSec === 'number' ? x.solarRunSec : undefined;
-    if (typeof ran === 'number') r.solarRunSec = ran;
-    const waterRead = typeof ran === 'number' && ran > SOLAR_RUN_MAX_SEC;
-    if (typeof x.solarIdle === 'number') r.solarT = x.solarIdle;
-    else if (typeof x.solar === 'number' && !waterRead) r.solarT = x.solar;
-    if (typeof x.solarHi === 'number' && !waterRead) r.solarTHi = x.solarHi;
+// The array sensor is a black sensor beside the collectors, standing in for the array's temperature as if no water flowed through it, and the air
+// sensor is in the shade: both are right in every state (user, 2026-12-08), so they are taken as they are, solar running or not. The seconds solar
+// ran are kept for the coverage report.
+export function mergeSolarSensor(r: BenchHour, x: { solar?: number; solarHi?: number; air?: number; solarRunSec?: number }): void {
+    if (typeof x.solarRunSec === 'number') r.solarRunSec = x.solarRunSec;
+    if (typeof x.solar === 'number') r.solarT = x.solar;
+    if (typeof x.solarHi === 'number') r.solarTHi = x.solarHi;
     if (typeof x.air === 'number') r.airLocal = x.air;
 }
 
@@ -486,7 +480,7 @@ export function inputCoverage(rows: BenchHour[], from: number, to: number): { ho
     };
 }
 // The same per day (local date of the hour's start), as counts of hours: what each input had, read or filled, and what it lacked. solarRan: the
-// hours solar ran at all (the solar sensor read the water for that time); solarState: the hours where whether solar ran is known.
+// hours solar ran at all; solarState: the hours where whether solar ran is known.
 export interface DayCoverage {
     date: string; hours: number; sun: number; genLog: number; genAny: number; temp: number; pump: number;
     solarReal: number; solarFill: number; solarMissing: number; solarRan: number; solarState: number; airReal: number; airFill: number; airMissing: number;

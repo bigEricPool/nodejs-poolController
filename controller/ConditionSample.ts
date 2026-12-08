@@ -30,11 +30,15 @@ import { backfillFromSolarLogs, BackfillContext } from './ConditionBackfill';
 import { pumpPower } from './PumpPower';
 import { weatherHistory } from './WeatherHistory';
 import { chlorinatorHasPower, COMM_FRESH_SEC } from './ChlorinatorLogService';
+import { SOLAR_RETURN_FLUSH_MS } from './solar/SolarRuntime';
 
 // The REM servers njsPC talks to, given at start (web/Server.ts), so this file needs no import of the web layer.
 let remServers: () => { name: string; isConnected: boolean }[] = () => [];
 export function setConditionRemServers(fn: () => { name: string; isConnected: boolean }[]) { remServers = fn; }
 
+// njsPC's sensor names (state.temps) as the conditions log names them.
+const RETURN_KEY: { [name: string]: string } = { waterSensor1: 'water1', waterSensor2: 'water2', solar: 'solar', solarSensor2: 'solar2', air: 'air' };
+let solarOnSince: number | undefined;
 const part = (fn: () => void) => { try { fn(); } catch (err) { /* this part stays missing */ } };
 
 export function readConditions(now: number = Date.now()): ConditionSample {
@@ -43,6 +47,8 @@ export function readConditions(now: number = Date.now()): ConditionSample {
         const c = sys.board.valueMaps.tempUnits.getName(state.temps.units) === 'C';
         const toF = (x: any) => typeof x === 'number' && isFinite(x) ? (c ? x * 9 / 5 + 32 : x) : undefined;
         const t: any = state.temps;
+        // water1 the pool water (with flow), water2 a second water sensor where there is one, solar the array sensor, solar2 the second solar
+        // sensor (on this pool the solar return), air the air
         s.temps.water1 = toF(t.waterSensor1);
         s.temps.water2 = toF(t.waterSensor2);
         s.temps.solar = toF(t.solar);
@@ -63,7 +69,10 @@ export function readConditions(now: number = Date.now()): ConditionSample {
             for (let i = 0; i < relays.length; i++) { const id = relays[i].id || i + 1; s.on[`pump${p.id}.r${id}`] = ((bits >> (id - 1)) & 1) === 1; }
             if (bits > 0 || (typeof ps.rpm === 'number' && ps.rpm > 0) || (typeof ps.watts === 'number' && ps.watts > 0)) anyRunning = true;
         }
-        s.flow = anyRunning || state.temps.bodies.toArray().some(b => b.isOn);
+        const flow = anyRunning || state.temps.bodies.toArray().some(b => b.isOn);
+        s.flowAt = s.flowAt || {};
+        s.flowAt.water1 = flow;
+        if (sys.equipment.dual) s.flowAt.water2 = flow;
     });
     part(() => {
         let solarOn = false, anySolar = false;
@@ -76,7 +85,13 @@ export function readConditions(now: number = Date.now()): ConditionSample {
                 if (hs.isOn) solarOn = true;
             }
         }
-        if (anySolar) { s.solarOn = solarOn; s.on.solar = solarOn; }
+        if (anySolar) s.on.solar = solarOn;
+        // The solar return reads the water from the collectors only while the valve is open, once the water that stood in the pipe has gone by
+        // (SOLAR_RETURN_FLUSH_MS after solar came on, as the solar decision uses it). After a restart the run is counted from when it is first seen.
+        if (!solarOn) solarOnSince = undefined;
+        else if (typeof solarOnSince !== 'number') solarOnSince = now;
+        const ret = RETURN_KEY[((config.getSection('controller') || {}).solar || {}).returnSensor];
+        if (anySolar && ret) { s.flowAt = s.flowAt || {}; s.flowAt[ret] = solarOn && now - solarOnSince >= SOLAR_RETURN_FLUSH_MS; }
     });
     part(() => { s.speed = pumpPower.speedsNow(); });
     part(() => {
