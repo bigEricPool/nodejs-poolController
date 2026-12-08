@@ -8,7 +8,7 @@ import * as path from 'path';
 
 vi.mock('../../logger/Logger', () => ({ logger: { error: () => {}, warn: () => {}, info: () => {}, verbose: () => {}, debug: () => {}, silly: () => {} } }));
 
-import { ConditionSample, hourLine, onSecondsByHour, SensorHistory, sensorHourOf, splitOf } from '../../controller/SensorHistory';
+import { AIR_OFFSET_MIN_HOURS, ConditionSample, hourLine, onSecondsByHour, SensorHistory, sensorHourOf, splitOf, stationAirFill } from '../../controller/SensorHistory';
 
 const H = 3600000;
 const T = Date.UTC(2026, 10, 22, 14);
@@ -136,5 +136,40 @@ describe('events and restarts', () => {
     it('rounds the hour line', () => {
         const h = hourLine({ t: T, n: 1, sec: 9.6, temps: { air: { n: 3, sum: 211.333, min: 70.111, max: 71.006 } }, on: {}, speed: {}, wh: {}, chlor: {} });
         expect(h).toEqual({ t: T, n: 1, air: 70.44, v: 2, sec: 10, temps: { air: { n: 3, avg: 70.44, min: 70.11, max: 71.01 } } });
+    });
+});
+
+describe('the station air fill', () => {
+    // a station hour as the weather log keeps it: lt the local time of the hour's last reading, t a moment before the hour ends
+    const pad = (x: number) => String(x).padStart(2, '0');
+    const st = (start: number, temp: number) => {
+        const d = new Date(start);
+        return { t: start + H - 8000, lt: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:59:52`, temp: temp };
+    };
+    const T0 = new Date(2026, 11, 1, 0).getTime();
+    it('fills only the hours with no pool air, apart from air, moved by the median difference once there are enough hours with both', () => {
+        const rows: any[] = [], station: any[] = [];
+        for (let i = 0; i < AIR_OFFSET_MIN_HOURS; i++) { rows.push({ t: T0 + (10 + i) * H, n: 360, air: 70 + 1.5 }); station.push(st(T0 + (10 + i) * H, 70)); }
+        rows.push({ t: T0 + 50 * H, n: 360, solar: 80 });         // a log hour with no air reading
+        station.push(st(T0 + 50 * H, 60), st(T0 + 2 * H, 65));    // the second is before the log began
+        const f = stationAirFill(rows, station, T0, T0 + 60 * H);
+        expect(f.offset).toBe(1.5);
+        expect(f.offsetHours).toBe(AIR_OFFSET_MIN_HOURS);
+        expect(f.filled).toBe(2);
+        const at = (t: number) => f.hours.find(h => h.t === t);
+        expect(at(T0 + 2 * H)).toEqual({ t: T0 + 2 * H, n: 0, airStation: 65, airFill: 66.5 });
+        expect(at(T0 + 50 * H)).toEqual({ t: T0 + 50 * H, n: 360, solar: 80, airStation: 60, airFill: 61.5 });
+        // a pool reading is never replaced, and its hour carries no fill
+        expect(at(T0 + 10 * H)).toEqual({ t: T0 + 10 * H, n: 360, air: 71.5, airStation: 70 });
+        // hours with neither are left out; the rows given are not changed
+        expect(at(T0 + 3 * H)).toBeUndefined();
+        expect(rows[AIR_OFFSET_MIN_HOURS]).toEqual({ t: T0 + 50 * H, n: 360, solar: 80 });
+        expect(f.hours.map(h => h.t)).toEqual([...f.hours.map(h => h.t)].sort((a, b) => a - b));
+    });
+    it('takes the station as it is with too few hours to compare, and skips unusable station readings', () => {
+        const f = stationAirFill([{ t: T0, n: 360, air: 75 }], [st(T0, 70), st(T0 + H, 68), st(T0 + 2 * H, -999)], T0, T0 + 3 * H);
+        expect(f.offset).toBe(0);
+        expect(f.offsetHours).toBe(1);
+        expect(f.hours).toEqual([{ t: T0, n: 360, air: 75, airStation: 70 }, { t: T0 + H, n: 0, airStation: 68, airFill: 68 }]);
     });
 });

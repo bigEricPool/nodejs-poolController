@@ -47,10 +47,11 @@ export function readConditions(now: number = Date.now()): ConditionSample {
         const c = sys.board.valueMaps.tempUnits.getName(state.temps.units) === 'C';
         const toF = (x: any) => typeof x === 'number' && isFinite(x) ? (c ? x * 9 / 5 + 32 : x) : undefined;
         const t: any = state.temps;
-        // water1 the pool water (with flow), water2 a second water sensor where there is one, solar the array sensor, solar2 the second solar
-        // sensor (on this pool the solar return), air the air
+        // water1 the pool water (with flow), water2 the second body's water on a dual-body pool only (a single-body pool can hold an old value
+        // there that nothing updates: 85.94 on this pool in 2026-12), solar the array sensor, solar2 the second solar sensor (on this pool the
+        // solar return), air the air
         s.temps.water1 = toF(t.waterSensor1);
-        s.temps.water2 = toF(t.waterSensor2);
+        if (sys.equipment.dual) s.temps.water2 = toF(t.waterSensor2);
         s.temps.solar = toF(t.solar);
         s.temps.solar2 = toF(t.solarSensor2);
         s.temps.air = toF(t.air);
