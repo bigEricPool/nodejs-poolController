@@ -89,7 +89,9 @@ export interface WeatherHourIn { t: number; [k: string]: any; }
 export interface TempHourIn { t: number; v: number; }
 export interface PumpHourIn { t: number; seconds: number; }
 // The solar temperature sensor (rooftop air by the collectors) and the air temperature sensor, an hour: t its start, the means and the solar sensor's high, in F.
-export interface SensorHourIn { t: number; n?: number; solar?: number; solarHi?: number; air?: number; }
+// solarRunSec: the seconds a solar heater ran in the hour (the solar sensor then reads the water, not the roof air), from the conditions log or the
+// state changes rebuilt from the solar log; absent when not known. solarIdle: the solar sensor's mean over the readings taken while solar did not run.
+export interface SensorHourIn { t: number; n?: number; solar?: number; solarHi?: number; air?: number; solarRunSec?: number; solarIdle?: number; }
 
 // A History panel source (controller/History.ts HistorySource shape).
 export interface PluginHistorySource { id: string; name: string; kinds(): any[]; series(kinds: string[], from: number, to: number): { [kind: string]: any[] }; }

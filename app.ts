@@ -34,6 +34,7 @@ import { startPoolMathSwgLog, stopPoolMathSwgLog } from './controller/PoolMathSw
 import { poolAssistHost, registerNjsCapabilities, setPoolAssistSources } from "./controller/plugins/PoolAssist";
 import { modbusSensors } from './controller/modbusSensors/ModbusSensors';
 import { weatherHistory } from './controller/WeatherHistory';
+import { setConditionRemServers, startConditionsLog, stopConditionsLog } from './controller/ConditionSample';
 
 export async function initAsync() {
     try {
@@ -45,6 +46,9 @@ export async function initAsync() {
         await conn.initAsync();
         await sys.start();
         startChlorinatorLog();
+        // the conditions log: every model input and the states that give it its meaning (SensorHistory.ts), with REM's connection
+        setConditionRemServers(() => webApp.findServersByType('rem').map(s => ({ name: s.name, isConnected: s.isConnected })));
+        startConditionsLog();
         startPoolMathSync();
         startPoolMathSwgLog();
         // the Pool Assist plugin (the SWG Assist Model Bench): after pool control is up, and not waited for
@@ -110,6 +114,7 @@ async function stopProcessesAsync(): Promise<void> {
         stopPoolMathSwgLog();
         stopPoolMathSync();
         stopChlorinatorLog();
+        stopConditionsLog();
         await modbusSensors.stopAsync();
         await sys.stopAsync();
         await state.stopAsync();

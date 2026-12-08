@@ -74,6 +74,7 @@ export function armWeatherLog(delayMs: number = WEATHER_FIRST_DELAY_MS) {
 }
 import { initPoolAssistRoutes, poolAssistHost, setPoolAssistSources } from "../../../controller/plugins/PoolAssist";
 import { sensorHistory } from "../../../controller/SensorHistory";
+import { rebuildConditionBackfill } from "../../../controller/ConditionSample";
 import { tempHistory } from "../../../controller/TempHistory";
 
 // The SWG Assist Model Bench's hourly inputs (the Pool Assist plugin, packages/pool-assist). Each is read only when the bench fits or scores, and a source that
@@ -90,8 +91,9 @@ setPoolAssistSources({ waterTempHours: (from, to) => {
     for (let i = 0; i < r.t.length; i++) if (r.t[i] >= from && r.t[i] < to && typeof r.v[i] === 'number') out.push({ t: r.t[i], v: r.v[i] });
     return out;
 } });
-//   solar sensor the solar temperature sensor (rooftop air by the collectors) and the air temperature sensor, hourly (SensorHistory.ts)
-setPoolAssistSources({ sensorHours: (from, to) => sensorHistory.hours(from, to) });
+//   solar sensor the solar temperature sensor (rooftop air by the collectors) and the air temperature sensor, hourly (SensorHistory.ts), with the seconds
+//                solar ran in the hour (then the sensor reads the water) and its mean while solar did not run, where the conditions log has them
+setPoolAssistSources({ sensorHours: (from, to) => sensorHistory.benchHours(from, to) });
 setPoolAssistSources({ pumpHours: (from, to) => {
     const byHour = new Map<number, number>();
     for (const h of pumpPower.hours(from, to)) byHour.set(h.t, Math.max(byHour.get(h.t) || 0, Math.min(3600, h.on)));
@@ -1549,6 +1551,30 @@ export class StateRoute {
                 let cfg = config.getSection('weather');
                 return res.status(200).send({ stationId: weatherHistory.getStatus(cfg).stationId, units: cfg.units === 'm' ? 'm' : 'e', days: days, daily: weatherHistory.daily(cfg, Date.now() - days * 86400000) });
             }
+            catch (err) { next(err); }
+        });
+        // The conditions log (controller/SensorHistory.ts): its hours, the hour in progress, its events (with the ones rebuilt from the solar log),
+        // and a rebuild of those.
+        app.get('/state/conditions/hours', (req, res, next) => {
+            try {
+                let days = parseFloat(req.query.days as string);
+                if (isNaN(days) || days <= 0 || days > 800) days = 2;
+                const now = Date.now();
+                return res.status(200).send({ days: days, hours: sensorHistory.hours(now - days * 86400000, now), current: sensorHistory.current() });
+            }
+            catch (err) { next(err); }
+        });
+        app.get('/state/conditions/events', (req, res, next) => {
+            try {
+                let days = parseFloat(req.query.days as string);
+                if (isNaN(days) || days <= 0 || days > 800) days = 7;
+                const now = Date.now();
+                return res.status(200).send({ days: days, events: sensorHistory.events(now - days * 86400000, now + 60000, req.query.backfill !== 'false') });
+            }
+            catch (err) { next(err); }
+        });
+        app.post('/state/conditions/backfill', async (req, res, next) => {
+            try { return res.status(200).send(await rebuildConditionBackfill()); }
             catch (err) { next(err); }
         });
         app.get('/state/weather/status', (req, res, next) => {

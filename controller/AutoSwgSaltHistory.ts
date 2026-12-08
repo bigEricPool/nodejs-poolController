@@ -16,7 +16,7 @@ You should have received a copy of the GNU Affero General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-// A local record of the chlorinator's own salt reading, one sample an hour, kept for about 400 days in data/autoSwgSaltHistory.json (next to
+// A local record of the chlorinator's own salt reading, one sample an hour, kept for two years (731 days, an input of the bench's models) in data/autoSwgSaltHistory.json (next to
 // poolConfig.json). Water that is added or removed (rain, a drawdown and refill) dilutes salt and FC alike, and salt is measured continuously
 // by the chlorinator, so a drop in it is the best sign the pool has been diluted. It is used for two things and changes no calculation:
 //   * recentDrop(): a drop of about 7% or more within the averaging window is noted in the recommendation, because some of the FC lost over
@@ -31,7 +31,7 @@ import { logger } from '../logger/Logger';
 import { CHLORINATOR_STALE_SEC } from './ChlorinatorLog';
 
 const SAMPLE_MS = 55 * 60 * 1000;           // at most one sample an hour
-const KEEP_MS = 400 * 86400000;
+const KEEP_MS = 731 * 86400000;
 const SAVE_MS = 30 * 60 * 1000;
 const DAY_MS = 86400000;
 const MIN_SAMPLES_PER_DAY = 6;              // a day median needs this many samples (so an outage does not leave one reading standing for a day)

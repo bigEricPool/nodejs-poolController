@@ -112,6 +112,10 @@ export async function start(api: HostApi): Promise<void> {
     st.get('/chem', (req: any, res: any, next: any) => {
         try { return res.status(200).send(autoSwgBench.chemReport(Number(req.query.days) || 120)); } catch (err) { next(err); }
     });
+    // each hourly input day by day: read, filled or missing (a report: changes nothing)
+    st.get('/coverage', async (req: any, res: any, next: any) => {
+        try { return res.status(200).send(await autoSwgBench.coverageReport(Number(req.query.days) || 30)); } catch (err) { next(err); }
+    });
     // worked out by the bench's queue and kept for the hour (waterReportCached), not on the request
     st.get('/water', async (req: any, res: any, next: any) => {
         try { return res.status(200).send(await autoSwgBench.waterReportCached(Number(req.query.days) || 30)); } catch (err) { next(err); }
