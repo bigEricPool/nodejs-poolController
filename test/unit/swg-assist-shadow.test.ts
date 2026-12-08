@@ -87,7 +87,18 @@ describe('the shadow model never changes the applied result', () => {
             const r = lastReadingBefore(asOf.getTime());
             const input: ControlInput = { run: asOf.getTime(), fromReading: { t: r.ts.getTime(), fc: r.value }, fcNow: base.projectedCurrentFc, burnPerDay: base.avgConsumptionPpmPerDay, horizonHours: 72, basis: 'b' };
             const out = await computeRecommendation(Object.assign({}, bandParams, { asOf, shadow: { model: 'model.fc.test', input } }), HTML, [], undefined, archive);
-            expect(Math.abs(out.shadow!.pct! - out.shadow!.appliedPct!)).toBeLessThanOrEqual(1);
+            const near = Math.abs(out.shadow!.pct! - out.shadow!.appliedPct!) <= 1;
+            // The result's FC and burn are rounded to 0.01. The history is built from the clock, so on some runs the rounded FC sits on a decision edge
+            // of range control (2026-12-08 CI: FC 7.06 gave boost 58%, FC 7.065 hold 37% as applied). Then some point within the rounding must give
+            // the applied %.
+            let withinRounding = near;
+            for (const df of [-0.005, 0.005]) for (const db of [-0.005, 0.005]) {
+                if (withinRounding) break;
+                const edge = Object.assign({}, input, { fcNow: input.fcNow + df, burnPerDay: input.burnPerDay + db });
+                const o = await computeRecommendation(Object.assign({}, bandParams, { asOf, shadow: { model: 'model.fc.test', input: edge } }), HTML, [], undefined, archive);
+                withinRounding = Math.abs(o.shadow!.pct! - o.shadow!.appliedPct!) <= 1;
+            }
+            expect(withinRounding).toBe(true);
         }
     }, 60000);
 
