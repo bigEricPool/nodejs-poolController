@@ -294,6 +294,8 @@ export interface BenchHour {
     solarT?: number;        // the solar temperature sensor (rooftop air by the collectors), the hour's mean and high, and the pool's own air sensor (shaded), F
     solarTHi?: number;
     airLocal?: number;
+    airFill?: number;       // no pool air reading: the station's air moved by the median difference of the hours with both (fillSensorGaps)
+    solarFill?: number;     // a daylight hour with no solar sensor reading: the solar excess (F) estimated from the station's sun (fillSensorGaps)
 }
 
 // Liquid chlorine: ppm that `ml` of a `percent` solution adds to `gallons`.
@@ -416,7 +418,38 @@ export function* buildHourlyInputsSteps(src: BenchSources, from: number, to: num
         while (si + 1 < salt.length && salt[si + 1].t <= r.t) si++;
         if (salt.length && salt[si].t <= r.t) r.salt = salt[si].ppm;
     }
+    fillSensorGaps(rows);
     return rows;
+}
+
+// 2026-12-08: njsPC kept the pool's air sensor only from 12-06, and the solar sensor before that only from the solar logs, which name it only while
+// solar is judged (so not at all from mid-November, with solar off for winter). An hour with no pool air takes the station's air moved by the median
+// of (pool air - station air) over the hours that have both (24 at least, else no move). A daylight hour with no solar sensor takes an estimate of the
+// solar excess from the station's sun, by the least-squares ratio of the two over the daylight hours that have both (48 at least, else
+// SOLAR_F_PER_WM2). Filled hours are estimates, never readings: sunFeature uses an interval only when SOLAR_MIN_REAL of its sun is real, and
+// fitVariant weights an interval by that share.
+export const SOLAR_MIN_REAL = 0.85;
+export function fillSensorGaps(rows: BenchHour[]): void {
+    const diffs: number[] = [];
+    for (const r of rows) if (typeof r.airLocal === 'number' && typeof r.air === 'number') diffs.push(r.airLocal - r.air);
+    diffs.sort((a, b) => a - b);
+    const offset = diffs.length >= 24 ? diffs[Math.floor(diffs.length / 2)] : 0;
+    for (const r of rows) {
+        if (typeof r.airLocal !== 'number' && typeof r.air === 'number') r.airFill = Math.round((r.air + offset) * 100) / 100;
+        else delete r.airFill;
+    }
+    let sxy = 0, sxx = 0, n = 0;
+    for (const r of rows) {
+        if (!(r.clear > 20) || typeof r.sun !== 'number') continue;
+        const e = solarExcess(r);
+        if (typeof e !== 'number') continue;
+        sxy += e * r.sun; sxx += r.sun * r.sun; n++;
+    }
+    const k = n >= 48 && sxx > 0 ? sxy / sxx : SOLAR_F_PER_WM2;
+    for (const r of rows) {
+        if (r.clear > 20 && typeof r.solarT !== 'number' && typeof r.sun === 'number') r.solarFill = Math.round(Math.max(0, r.sun * k) * 1000) / 1000;
+        else delete r.solarFill;
+    }
 }
 
 // How much of a span the hourly inputs cover: the share of hours with sun, generation from the log, water temperature and pump time.
@@ -504,7 +537,7 @@ export type BenchSunTerm = 'none' | 'station' | 'pool' | 'poolHourHigh' | 'clear
 export const SOLAR_TEMP_SCALE = 100;
 export const SOLAR_F_PER_WM2 = 0.0068;
 export function solarExcess(r: BenchHour): number | undefined {
-    const air = typeof r.airLocal === 'number' ? r.airLocal : r.air;
+    const air = typeof r.airLocal === 'number' ? r.airLocal : typeof r.airFill === 'number' ? r.airFill : r.air;
     if (typeof r.solarT !== 'number' || typeof air !== 'number') return undefined;
     return Math.max(0, r.solarT - air);
 }
@@ -660,7 +693,7 @@ export function sunTerm(r: BenchHour, term: BenchSunTerm, forecastClearness?: Fo
         case 'pool': return typeof r.sun === 'number' ? r.sun * r.frac : undefined;
         case 'poolHourHigh': return typeof r.sunHigh === 'number' ? r.sunHigh * r.frac : undefined;
         case 'clearPool': return r.clear * r.frac * (typeof r.clearness === 'number' ? Math.min(1.2, r.clearness) : 1);
-        case 'solarTemp': { const e = solarExcess(r); return typeof e === 'number' ? e * SOLAR_TEMP_SCALE : undefined; }
+        case 'solarTemp': { const e = solarExcess(r); return typeof e === 'number' ? e * SOLAR_TEMP_SCALE : typeof r.solarFill === 'number' ? r.solarFill * SOLAR_TEMP_SCALE : undefined; }
     }
     return undefined;
 }
@@ -736,9 +769,12 @@ export function intervalDilution(iv: Interval, rows: BenchHour[]): number {
 
 // The sun feature of a span: the sum over its hours of FC/CYA x S / 1000 (times the temperature factor with `c`), with FC from `fcAt`. Undefined when
 // an hour in sunlight lacks the input. A forecast holds the water temperature at `heldTemp`.
-export function sunFeature(v: BenchVariant, rows: BenchHour[], t1: number, t2: number, cya: (t: number) => number, fcAt: (t: number) => number, forecastClearness?: ForecastInput, c?: number, heldTemp?: number): number | undefined {
+// With the solar sensor some hours may be filled (fillSensorGaps): the span is used only when SOLAR_MIN_REAL of its clear-sky sun fell in hours with a
+// real reading, and `real`, when given, is set to that share (1 for every other term, and for a forecast).
+export function sunFeature(v: BenchVariant, rows: BenchHour[], t1: number, t2: number, cya: (t: number) => number, fcAt: (t: number) => number, forecastClearness?: ForecastInput, c?: number, heldTemp?: number, real?: { share: number }): number | undefined {
     const term = v.sun || 'pool';
-    let s = 0;
+    const counts = term === 'solarTemp' && !forecastOf(forecastClearness);
+    let s = 0, all = 0, measured = 0;
     for (let i = firstRowAfter(rows, t1); i < rows.length && rows[i].t <= t2; i++) {
         const r = rows[i];
         const sun = sunTerm(r, term, forecastClearness);
@@ -746,8 +782,12 @@ export function sunFeature(v: BenchVariant, rows: BenchHour[], t1: number, t2: n
             if (r.clear > 20) return undefined;
             continue;
         }
+        if (counts && r.clear > 20) { all += r.clear; if (typeof solarExcess(r) === 'number') measured += r.clear; }
         s += fcFactor(v, fcAt(r.t), v.fcTerm === 'none' ? 1 : cya(r.t)) * sun / 1000 * tempFactor(rows, i, c, heldTemp);
     }
+    const share = counts && all > 0 ? measured / all : 1;
+    if (share < SOLAR_MIN_REAL) return undefined;
+    if (real) real.share = share;
     return s;
 }
 
@@ -800,15 +840,18 @@ export function fitVariant(v: BenchVariant, intervals: Interval[], rows: BenchHo
     const ridge = typeof v.ridge === 'number' ? v.ridge : 0.5;
     let best: { w: number[]; c: number; n: number; sse: number } | undefined, nUsed = 0;
     for (const c of v.temp ? TEMP_C_GRID : [0]) {
-        const X: number[][] = [], y: number[] = [];
+        const X: number[][] = [], y: number[] = [], wt: number[] = [];
         for (const iv of usable) {
-            const s = sunFeature(v, rows, iv.t1, iv.t2, cya, t => iv.f1 + (iv.f2 - iv.f1) * (t - iv.t1) / (iv.t2 - iv.t1), undefined, c);
+            const real = { share: 1 };
+            const s = sunFeature(v, rows, iv.t1, iv.t2, cya, t => iv.f1 + (iv.f2 - iv.f1) * (t - iv.t1) / (iv.t2 - iv.t1), undefined, c, undefined, real);
             if (typeof s !== 'number') continue;
             const x = [s, gapDays(iv)];
             if (v.rainWash) x.push(rainBetween(rows, iv.t1, iv.t2));
             if (v.ph) x.push(phBetween(rows, iv.t1, iv.t2));
-            X.push(x); y.push(consumption(iv) - (v.dilution ? intervalDilution(iv, rows) : 0));
+            X.push(x); y.push(consumption(iv) - (v.dilution ? intervalDilution(iv, rows) : 0)); wt.push(real.share);
         }
+        // an interval with filled sensor hours counts by its real share (weighted least squares: its row and target times the root of the weight)
+        if (wt.some(x => x < 1)) for (let k = 0; k < X.length; k++) { const q = Math.sqrt(wt[k]); X[k] = X[k].map(x => x * q); y[k] *= q; }
         nUsed = X.length;
         if (X.length < (v.minIntervals || 5)) { best = undefined; break; }
         const w = ridgeSolve(X, y, ridge);
