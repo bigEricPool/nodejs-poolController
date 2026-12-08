@@ -750,7 +750,8 @@ export function recentClearness(rows: BenchHour[], asOf: number, days: number = 
 
 // c: the temperature factor's coefficient (per F) when the variant has one; b2: the rain wash-in (ppm per inch) when it has one.
 // A copy model's fit: b is SWG Assist's burn average (per daylight-weighted day), w its weight, avgDil the dilution a day that average holds.
-export interface Fit { a: number; b: number; n: number; c?: number; b2?: number; b3?: number; fallback?: 'plain14'; plainRate?: number; w?: number; avgDil?: number;
+// n: the ordinary intervals fitted; nLong: the long ones (trip-length gaps, see fitVariant) fitted as well
+export interface Fit { a: number; b: number; n: number; nLong?: number; c?: number; b2?: number; b3?: number; fallback?: 'plain14'; plainRate?: number; w?: number; avgDil?: number;
     // the copy (model a): SWG Assist's own FC at the check and the test it projected from
     fcNow?: number; from?: number; }
 // The pH the pH term is taken around: an hour with no pH test before it counts as this (no effect).
@@ -872,14 +873,20 @@ export function plainRate(intervals: Interval[], asOf: number, windowDays: numbe
 // Fewer than minIntervals usable intervals: the fit falls back to the 14-day plain average. With the temperature factor every c of TEMP_C_GRID is
 // fitted and the one with the smallest squared error is kept; with the rain wash-in the rain of each interval is a third column.
 // `skip` leaves intervals out of the fit (the bench's flagged ones: a long gap or thin inputs); the plain fallback still sees every interval.
-export function fitVariant(v: BenchVariant, intervals: Interval[], rows: BenchHour[], cyaTests: CyaInput, asOf: number, skip?: (iv: Interval) => boolean): Fit | undefined {
+// `longDays` (the bench passes the scoring's maxGapDays, with a `skip` that keeps the trip-length gaps): an interval longer than this is a long one
+// (a vacation). It is fitted even when it begins before the window, counting by the share of it inside the window (times its real share), and it never
+// counts toward minIntervals: one long interval says much about the average burn but little about the day-to-day sun, so a model still needs its
+// minIntervals ordinary intervals to fit (2026-12-08: a two-week trip left the 14-day models with one interval and dropped the trip at the window edge).
+export function fitVariant(v: BenchVariant, intervals: Interval[], rows: BenchHour[], cyaTests: CyaInput, asOf: number, skip?: (iv: Interval) => boolean, longDays?: number): Fit | undefined {
     const L = (v.fitDays || 30) * DAY_MS, minGap = (typeof v.minGapDays === 'number' ? v.minGapDays : 0.3) * DAY_MS;
     const cya = cyaFor(v, cyaTests, asOf);
-    const usable = intervals.filter(iv => !(iv.t2 > asOf || iv.t1 < asOf - L || iv.t2 - iv.t1 <= minGap) && !(skip && skip(iv)));
+    const isLong = (iv: Interval) => typeof longDays === 'number' && gapDays(iv) > longDays;
+    const usable = intervals.filter(iv => !(iv.t2 > asOf || (isLong(iv) ? iv.t2 <= asOf - L : iv.t1 < asOf - L) || iv.t2 - iv.t1 <= minGap) && !(skip && skip(iv)));
     const ridge = typeof v.ridge === 'number' ? v.ridge : 0.5;
-    let best: { w: number[]; c: number; n: number; sse: number } | undefined, nUsed = 0;
+    let best: { w: number[]; c: number; n: number; nLong: number; sse: number } | undefined, nUsed = 0;
     for (const c of v.temp ? TEMP_C_GRID : [0]) {
         const X: number[][] = [], y: number[] = [], wt: number[] = [];
+        let nShort = 0, nLong = 0;
         for (const iv of usable) {
             const real = { share: 1 };
             const s = sunFeature(v, rows, iv.t1, iv.t2, cya, t => iv.f1 + (iv.f2 - iv.f1) * (t - iv.t1) / (iv.t2 - iv.t1), undefined, c, undefined, real);
@@ -887,22 +894,26 @@ export function fitVariant(v: BenchVariant, intervals: Interval[], rows: BenchHo
             const x = [s, gapDays(iv)];
             if (v.rainWash) x.push(rainBetween(rows, iv.t1, iv.t2));
             if (v.ph) x.push(phBetween(rows, iv.t1, iv.t2));
-            X.push(x); y.push(consumption(iv) - (v.dilution ? intervalDilution(iv, rows) : 0)); wt.push(real.share);
+            const inside = isLong(iv) ? (iv.t2 - Math.max(iv.t1, asOf - L)) / (iv.t2 - iv.t1) : 1;
+            if (isLong(iv)) nLong++; else nShort++;
+            X.push(x); y.push(consumption(iv) - (v.dilution ? intervalDilution(iv, rows) : 0)); wt.push(real.share * inside);
         }
-        // an interval with filled sensor hours counts by its real share (weighted least squares: its row and target times the root of the weight)
+        // an interval with filled sensor hours (or a long one partly before the window) counts by its weight (weighted least squares: its row and
+        // target times the root of the weight)
         if (wt.some(x => x < 1)) for (let k = 0; k < X.length; k++) { const q = Math.sqrt(wt[k]); X[k] = X[k].map(x => x * q); y[k] *= q; }
-        nUsed = X.length;
-        if (X.length < (v.minIntervals || 5)) { best = undefined; break; }
+        nUsed = nShort;
+        if (nShort < (v.minIntervals || 5)) { best = undefined; break; }
         const w = ridgeSolve(X, y, ridge);
         let sse = 0;
         for (let k = 0; k < X.length; k++) { let p = 0; for (let j = 0; j < w.length; j++) p += X[k][j] * w[j]; sse += (y[k] - p) * (y[k] - p); }
-        if (!best || sse < best.sse - 1e-9) best = { w: w, c: c, n: X.length, sse: sse };
+        if (!best || sse < best.sse - 1e-9) best = { w: w, c: c, n: nShort, nLong: nLong, sse: sse };
     }
     if (!best) {
         const r = plainRate(intervals, asOf, 14, v.dilution ? (iv => intervalDilution(iv, rows)) : undefined);
         return typeof r === 'number' ? { a: 0, b: r, n: nUsed, fallback: 'plain14', plainRate: r } : undefined;
     }
     const fit: Fit = { a: best.w[0], b: best.w[1], n: best.n };
+    if (best.nLong) fit.nLong = best.nLong;
     if (v.temp) fit.c = best.c;
     if (v.rainWash) fit.b2 = best.w[2];
     if (v.ph) fit.b3 = best.w[v.rainWash ? 3 : 2];
@@ -1089,15 +1100,46 @@ export function quantile(xs: number[], p: number): number {
 //   implausible  the projection is below zero, or above the start reading plus the chlorine credited over the gap (a negative burn)
 // Long-gap and thin-input intervals are also left out of the model fits (judged on the inputs, never on the miss). A gap band's half-width and MAE are
 // shown only from minGapN pairs on; below that only its count.
-export interface ScoringSettings { maxGapDays: number; minCoverage: number; minGapN: number; }
-export const DEFAULT_SCORING: ScoringSettings = { maxGapDays: 10, minCoverage: 0.9, minGapN: 8 };
+// Trips (2026-12-08): a gap longer than maxGapDays and up to tripGapDays is a trip. Its interval is fitted after all (as a long one, see fitVariant), and
+// its pairs, still flagged longGap and out of the headline figures, are scored apart on the scoreboard's trip view (tripPairs, tripSummary). A gap
+// longer than tripGapDays is left out of both. tripGapDays at or below maxGapDays turns trips off.
+export interface ScoringSettings { maxGapDays: number; minCoverage: number; minGapN: number; tripGapDays: number; }
+export const DEFAULT_SCORING: ScoringSettings = { maxGapDays: 10, minCoverage: 0.9, minGapN: 8, tripGapDays: 21 };
 export function normalizeScoring(raw: any): ScoringSettings {
     const s: ScoringSettings = Object.assign({}, DEFAULT_SCORING);
     if (!raw || typeof raw !== 'object') return s;
     const num = (k: keyof ScoringSettings, lo: number, hi: number) => { const x = Number(raw[k]); if (raw[k] !== undefined && raw[k] !== null && raw[k] !== '' && isFinite(x)) s[k] = Math.max(lo, Math.min(hi, x)); };
-    num('maxGapDays', 1, 60); num('minCoverage', 0, 1); num('minGapN', 1, 100);
+    num('maxGapDays', 1, 60); num('minCoverage', 0, 1); num('minGapN', 1, 100); num('tripGapDays', 1, 60);
     s.minGapN = Math.round(s.minGapN);
     return s;
+}
+// Whether a gap of `days` is a trip under the scoring settings.
+export function isTripGap(days: number, s: ScoringSettings): boolean {
+    return days > s.maxGapDays && days <= s.tripGapDays;
+}
+// A trip pair as the scoreboard lists it: from the reading before the trip to the test after it.
+export interface TripPair { t1: number; t: number; days: number; f1: number; test: number; proj: number; miss: number; flags?: ScoreFlag[]; }
+// The trip view of a variant's pairs: those whose gap is a trip, each listed (with any flag other than longGap, which every trip has), and the figures
+// over the unflagged ones: n, mean absolute miss, bias and the worst miss with its sign (miss = test - projection: negative, the pool came back lower
+// than projected, the side that matters for never-below-6). A trip pair with another flag (thin inputs, implausible, the plain fallback) is listed
+// but not counted.
+export interface TripSummary { n: number; nAll: number; mae?: number; bias?: number; worst?: number; pairs: TripPair[]; }
+export function tripSummary<T extends { t: number; t1?: number; days: number; f1: number; test: number; proj: number; miss: number }>(rows: T[], s: ScoringSettings, flagsOf: (r: T) => ScoreFlag[]): TripSummary {
+    const trips = rows.filter(r => isTripGap(r.days, s)).sort((a, b) => a.t - b.t);
+    const pairs: TripPair[] = trips.map(r => {
+        const f = flagsOf(r).filter(x => x !== 'longGap');
+        const p: TripPair = { t1: typeof r.t1 === 'number' ? r.t1 : r.t - r.days * DAY_MS, t: r.t, days: r.days, f1: r.f1, test: r.test, proj: r.proj, miss: r.miss };
+        if (f.length) p.flags = f;
+        return p;
+    });
+    const fair = pairs.filter(p => !p.flags);
+    const out: TripSummary = { n: fair.length, nAll: pairs.length, pairs: pairs };
+    if (fair.length) {
+        out.mae = fair.reduce((a, p) => a + Math.abs(p.miss), 0) / fair.length;
+        out.bias = fair.reduce((a, p) => a + p.miss, 0) / fair.length;
+        out.worst = fair.reduce((w, p) => Math.abs(p.miss) > Math.abs(w) ? p.miss : w, 0);
+    }
+    return out;
 }
 // fallback: the model had too few intervals to fit (minIntervals) and scored the 14-day plain average under its name (2026-12-08: after the trip's
 // 15-day gap twelve models scored as one).

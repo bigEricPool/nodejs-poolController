@@ -51,7 +51,7 @@ import {
 import {
     BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, buildHourlyInputsSteps, chlorinePpm,
     assignTags, CyaSource, EXACT_VARIANT, migrateLiveVariant, moveLiveScores, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, dailyCoverage, InputStarts, inputStarts,
-    Interval, intervalsFrom, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
+    Interval, intervalsFrom, isTripGap, tripSummary, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
     ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, swgPlanAt, plainPath, VARIANT_TAGS, warmSun
 } from './AutoSwgBenchModel';
 import { balanceFactor, gateSensorLevels, meanDepthInches, normalizeWaterSettings, sensorLevelEvents, WaterBalance, WaterCalibration, waterCalibration, WaterEvent, waterLog, WaterSettings } from './AutoSwgBenchWater';
@@ -237,6 +237,8 @@ export interface BenchInputs {
     rows: BenchHour[]; readings: FcReading[]; cya: CyaTest[]; intervals: Interval[]; sources: BenchSources; gallons: number;
     cyaAdds: CyaAddition[]; saltAdds: CyaAddition[]; cyaSrc: CyaSource; cyaPathAt: (asOf: number) => CyaPath;
     starts: InputStarts; skipFit: (iv: Interval) => boolean;
+    // the same for the model fits, which keep a trip-length gap (a long interval, see fitVariant) and leave out only longer gaps and thin inputs
+    skipFitTrips: (iv: Interval) => boolean;
 }
 
 class AutoSwgBench {
@@ -326,10 +328,10 @@ class AutoSwgBench {
         const cur = this.getSettings();
         const next: BenchSettings = { enabled: cur.enabled, geometry: cur.geometry, variants: cur.variants.map(v => Object.assign({}, v)), cya: cur.cya, scoring: cur.scoring, chem: cur.chem, water: cur.water };
         if (body && typeof body.enabled === 'boolean') next.enabled = body.enabled;
-        // the scoring settings, as { scoring: {...} } or as maxGapDays, minCoverage, minGapN at the top
+        // the scoring settings, as { scoring: {...} } or as maxGapDays, minCoverage, minGapN, tripGapDays at the top
         if (body && typeof body === 'object') {
             const sc = Object.assign({}, body.scoring && typeof body.scoring === 'object' ? body.scoring : {});
-            for (const k of ['maxGapDays', 'minCoverage', 'minGapN']) if (body[k] !== undefined) sc[k] = body[k];
+            for (const k of ['maxGapDays', 'minCoverage', 'minGapN', 'tripGapDays']) if (body[k] !== undefined) sc[k] = body[k];
             if (Object.keys(sc).length) next.scoring = normalizeScoring(Object.assign({}, cur.scoring, sc));
         }
         if (body && body.cya && typeof body.cya === 'object') next.cya = normalizeCyaSettings(Object.assign({}, cur.cya, body.cya));
@@ -486,10 +488,11 @@ class AutoSwgBench {
         // the intervals the model fits leave out: a long gap or thin inputs (see scoreFlags)
         const starts = inputStarts(rows), sc = settings.scoring;
         const skipFit = (iv: Interval) => gapDays(iv) > sc.maxGapDays || spanCoverage(rows, iv.t1, iv.t2, starts) < sc.minCoverage;
+        const skipFitTrips = (iv: Interval) => (gapDays(iv) > sc.maxGapDays && !isTripGap(gapDays(iv), sc)) || spanCoverage(rows, iv.t1, iv.t2, starts) < sc.minCoverage;
         return {
             rows: rows, readings: readings, cya: cya, intervals: intervalsFrom(readings, rows), sources: sources, gallons: gallons,
             cyaAdds: cyaAdds, saltAdds: saltAdds, cyaSrc: { tests: cya, path: (asOf: number) => cyaPathAt(asOf).at }, cyaPathAt: cyaPathAt,
-            starts: starts, skipFit: skipFit
+            starts: starts, skipFit: skipFit, skipFitTrips: skipFitTrips
         };
     }
     // What buildHourlyInputs reads for [from, to]. `withPlace` false leaves out the place, so no sun geometry is worked out (the long rows).
@@ -638,7 +641,7 @@ class AutoSwgBench {
             row.fit = { a: 0, b: round(r.burn, 3), n: 0, w: r.weight, avgDil: round(this.avgDilution(inp, t), 3), fcNow: r.fc, from: r.reading.t };
             return row;
         }
-        const fit = fitVariant(v, inp.intervals, inp.rows, inp.cyaSrc, t, inp.skipFit);
+        const fit = fitVariant(v, inp.intervals, inp.rows, inp.cyaSrc, t, inp.skipFitTrips, this.getSettings().scoring.maxGapDays);
         if (!fit) return undefined;
         row.fit = fit;
         const c = recentClearness(inp.rows, t);
@@ -1437,6 +1440,9 @@ class AutoSwgBench {
         const note = (k: string, t: number) => { const x = firstAt.get(k); if (typeof x !== 'number' || t < x) firstAt.set(k, t); };
         for (const f of this.readRows<BenchFitRow>(FITS_FILE)) if (!f.replay && f.fit) note(`${f.id}|${f.v}`, f.t);
         for (const r of all) if (!r.replay && r.mode === 'live') note(`${r.id}|${r.v}`, r.t1);
+        // the trips in the FC history: each gap between two tests that is a trip under the scoring settings
+        const tripGaps = testTimes.map((t, k) => ({ t1: testTimes[k - 1], t: t })).filter(g => typeof g.t1 === 'number' && isTripGap((g.t - g.t1) / DAY_MS, sc))
+            .map(g => ({ t1: new Date(g.t1).toISOString(), t: new Date(g.t).toISOString(), days: round((g.t - g.t1) / DAY_MS, 1) }));
         yield;
         const variants: any[] = [];
         for (const v of s.variants) { variants.push(variantBlock(v)); yield; }
@@ -1470,6 +1476,8 @@ class AutoSwgBench {
             return {
                 id: v.id, version: v.version, label: v.label, tag: v.tag, short: shortNameOf(v, liveWindowDays()), kind: v.kind, retired: v.retired === true,
                 live: live,
+                // the trip view: each trip-length gap (see isTripGap) projected from the reading before it to the test after it, live and replay
+                trips: { live: tripSummary(liveNext, sc, flagsOf), replay: tripSummary(pick(true, 'next', headMode), sc, flagsOf) },
                 replay: { next: block(v, pick(true, 'next', headMode), true, 'next'), forecast: block(v, pick(true, 'next', 'forecast'), true, 'next'), skip: block(v, pick(true, 'skip', headMode), true, 'skip') },
                 // the revised hindcast (tuning only): the live rows that have one, scored with the corrected CYA path
                 revised: (() => {
@@ -1516,7 +1524,7 @@ class AutoSwgBench {
         catch (err) { chem = { error: err && err.message }; }
         return {
             enabled: s.enabled, scoring: sc, lastCheck: this.lastCheck ? new Date(this.lastCheck).toISOString() : undefined, lastScored: this.lastScored ? new Date(this.lastScored).toISOString() : undefined,
-            lastError: this.lastError, replay: this.replayState, redraw: this.redrawState, coverage: coverage, stabilizerAdditions: stabilizer, cya: cya, chem: chem, variants: variants,
+            lastError: this.lastError, replay: this.replayState, redraw: this.redrawState, trips: tripGaps, coverage: coverage, stabilizerAdditions: stabilizer, cya: cya, chem: chem, variants: variants,
             main: mainId, baseline: base ? { id: base.id, tag: base.tag, version: base.version } : undefined, comparisons: comparisons
         };
     }

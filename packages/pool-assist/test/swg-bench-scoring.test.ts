@@ -36,8 +36,8 @@ describe('the flags', () => {
     });
     it('keeps the settings within bounds', () => {
         expect(normalizeScoring({})).toEqual(S);
-        expect(normalizeScoring({ maxGapDays: 0, minCoverage: 2, minGapN: 7.6 })).toEqual({ maxGapDays: 1, minCoverage: 1, minGapN: 8 });
-        expect(normalizeScoring({ maxGapDays: '14', minCoverage: '' })).toEqual({ maxGapDays: 14, minCoverage: 0.9, minGapN: 8 });
+        expect(normalizeScoring({ maxGapDays: 0, minCoverage: 2, minGapN: 7.6 })).toEqual({ maxGapDays: 1, minCoverage: 1, minGapN: 8, tripGapDays: 21 });
+        expect(normalizeScoring({ maxGapDays: '14', minCoverage: '' })).toEqual({ maxGapDays: 14, minCoverage: 0.9, minGapN: 8, tripGapDays: 21 });
     });
 });
 

@@ -71,7 +71,7 @@ const useSettings = (p: AutoSwgParams) => {
 };
 const copyVariant = () => autoSwgBench.getSettings().variants.find(v => v.id === 'live')!;
 // the bench's inputs, as far as the copy reads them (the tests; no hourly rows: what the cell made is SWG Assist's to count)
-const inputs = (): any => ({ readings: readings, rows: [], intervals: [], starts: { chlor: Infinity, weather: Infinity, temp: Infinity, pump: Infinity }, skipFit: () => false, cyaSrc: [], gallons: GALLONS, sources: { chlorine: [], swgEntries: [] } });
+const inputs = (): any => ({ readings: readings, rows: [], intervals: [], starts: { chlor: Infinity, weather: Infinity, temp: Infinity, pump: Infinity }, skipFit: () => false, skipFitTrips: () => false, cyaSrc: [], gallons: GALLONS, sources: { chlorine: [], swgEntries: [] } });
 
 const changes: [string, Partial<AutoSwgParams>][] = [
     ['the settings as they are', {}],

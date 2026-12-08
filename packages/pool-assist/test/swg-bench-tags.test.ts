@@ -324,7 +324,7 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
     it("a replay uses the water balance as it was known at each check (fits) and at each test (scores), for the models with it", async () => {
         const inp: any = setUp();
         const bench: any = autoSwgBench;
-        inp.starts = inputStarts(inp.rows); inp.cyaSrc = { tests: [{ t: readings[0].t, ppm: 70 }], path: () => () => 70 }; inp.skipFit = () => false;
+        inp.starts = inputStarts(inp.rows); inp.cyaSrc = { tests: [{ t: readings[0].t, ppm: 70 }], path: () => () => 70 }; inp.skipFit = () => false; inp.skipFitTrips = () => false;
         // a stand-in balance whose factor depends on when it was worked out: by asOf the concentration rose asOf/1e12 a row
         inp.cyaPathAt = (asOf: number) => ({ water: { t: inp.rows.map((r: any) => r.t), logConc: inp.rows.map((r: any, i: number) => i * asOf / 1e15) } });
         const k1 = bench.asKnownAt(inp, now), k2 = bench.asKnownAt(inp, now - DAY_MS);
@@ -477,6 +477,33 @@ describe('the scoreboard over a period: the tests due and scored, and the earlie
         // the comparisons are worked out per period
         expect(Object.keys(b.comparisons.live)).toEqual(['d30', 'd60', 'd90', 'd180', 'all']);
         expect(b.comparisons.replay.sameTests).toBeDefined();
+        (autoSwgBench as any).settings = undefined;
+    });
+});
+
+describe('the scoreboard\'s trip view (2026-12-08)', () => {
+    it('lists the trips in the FC history and each model\'s trip pairs, live and replay, apart from its headline figures', () => {
+        const now = Date.now(), H = 3600000;
+        // tests every 2 days, a 15-day trip, then every 2 days again; and a 25-day gap earlier, longer than a trip
+        const times = [now - 70 * DAY_MS, now - 45 * DAY_MS, now - 43 * DAY_MS, now - 41 * DAY_MS, now - 26 * DAY_MS, now - 24 * DAY_MS, now - 22 * DAY_MS].map(t => t + 9 * H);
+        const base = makeTestHost();
+        const h = testHost({ data: Object.assign({}, base.data, { fcReadings: () => times.map(t => ({ ts: new Date(t), value: 8 })) }) });
+        (autoSwgBench as any).settings = undefined;
+        (autoSwgBench as any).rowCache.clear();
+        const v = autoSwgBench.getSettings().variants.find(x => x.id === 'plain14')!;
+        const row = (k: number, miss: number, replay?: boolean) => Object.assign({ t: times[k], id: v.id, v: v.version, horizon: 'next', mode: 'nowcast', t1: times[k - 1], f1: 9, test: 9 - miss, proj: 9, miss: miss,
+            days: Math.round((times[k] - times[k - 1]) / DAY_MS * 100) / 100, gen: 20, cov: 1 }, replay ? { replay: true } : {});
+        const rows = [row(1, -1), row(2, 0.2), row(3, -0.2), row(4, 6), row(5, 0.3), row(6, -0.3), row(4, 4, true)];
+        fs.writeFileSync(path.join(h.dataDir, 'autoSwgBenchScores.jsonl'), rows.map(x => JSON.stringify(x)).join('\n') + '\n');
+        const b = autoSwgBench.scoreboard();
+        expect(b.trips.map((g: any) => g.days)).toEqual([15]);
+        const sv = b.variants.find((x: any) => x.id === v.id);
+        expect(sv.trips.live).toMatchObject({ n: 1, nAll: 1, worst: 6 });
+        expect(sv.trips.live.pairs.map((p: any) => p.t)).toEqual([times[4]]);
+        expect(sv.trips.replay).toMatchObject({ n: 1, worst: 4 });
+        // the headline figures still leave the trip (and the 25-day gap) out
+        expect(sv.live.all.next.n).toBe(4);
+        expect(sv.live.all.next.excluded.longGap).toBe(2);
         (autoSwgBench as any).settings = undefined;
     });
 });
