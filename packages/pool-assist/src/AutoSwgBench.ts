@@ -1221,6 +1221,21 @@ class AutoSwgBench {
             }
             this.appendRows(SCORES_FILE, fresh);
             if (fresh.length) logger.info(`SWG Assist bench: ${fresh.length} projection score${fresh.length === 1 ? '' : 's'} added.`);
+            // A test newer than the one the lines start from: every line is drawn again now, from that test, on each model's last fit (as a redraw of
+            // now would). 2026-12-08: the 07:45 apply ran its check 90 s before the archive top-up brought in the 14 ppm test, so every line kept
+            // starting from the 16 ppm test of 12-05 until the next check.
+            try {
+                const newest = inp.readings.filter(r => r.t <= now).pop();
+                const drawnFrom = this.readRows<any>(FC_RUNS_FILE).reduce((m, r) => r && r.kind === 'run' && typeof r.from === 'number' ? Math.max(m, r.from) : m, -Infinity);
+                if (newest && newest.t > drawnFrom) {
+                    const latest = new Map<string, BenchFitRow>();
+                    for (const f of fits) { const k = f.id + '|' + f.v, o = latest.get(k); if (!o || f.t >= o.t) latest.set(k, f); }
+                    await this.fcProjections(inp, Array.from(latest.values()), now, v => !v.retired, { afterTest: true });
+                    logger.info(`SWG Assist bench: the FC projections were drawn again from the new test of ${new Date(newest.t).toISOString()}.`);
+                }
+            }
+            catch (err) { if (isAborting()) throw err; logger.warn(`SWG Assist bench: drawing the projections from the new test failed: ${err && err.message}`); }
+            await yieldIfDue();
             try { this.syncLiveScores(now); }
             catch (err) { logger.warn(`SWG Assist bench: updating the live scores failed: ${err && err.message}`); }
             await yieldIfDue();

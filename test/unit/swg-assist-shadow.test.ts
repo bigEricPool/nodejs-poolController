@@ -107,6 +107,46 @@ describe('the shadow model never changes the applied result', () => {
     });
 });
 
+// 2026-12-08: the shadow read the line of the last check, 8 to 12 hours old at every scheduled check, and fell back each time. On a live check it is now
+// asked like the active model: once the newest test is known, with the built-in numbers, and what it gives is recorded.
+describe('the shadow model asked at the check (shadowEstimator)', () => {
+    it('is asked with the newest test and the built-in numbers, its numbers are recorded, and the applied result is unchanged', async () => {
+        const base = await computeRecommendation(Object.assign({}, bandParams), HTML, [], undefined, archive);
+        let given: any;
+        const out = await computeRecommendation(Object.assign({}, bandParams, { shadowEstimator: async (b: any) => {
+            given = b;
+            const input: ControlInput = { run: Date.now(), fromReading: { t: b.lastFcMs, fc: base.mostRecentFc!.value }, fcNow: b.fcNow + 2, burnPerDay: b.burnPerDay * 1.5, horizonHours: 72, basis: 'sun-45 v1' };
+            return { model: 'model.fc.bench:sun-45', input: input };
+        } }), HTML, [], undefined, archive);
+        expect(given.lastFcMs).toBe(new Date(base.mostRecentFc!.ts).getTime());
+        expect(given.fcNow).toBeCloseTo(base.projectedCurrentFc, 1);
+        expect(given.burnPerDay).toBeCloseTo(base.avgConsumptionPpmPerDay, 1);
+        expect(out.shadow).toMatchObject({ model: 'model.fc.bench:sun-45', basis: 'sun-45 v1', appliedPct: base.recommendedPctForTarget });
+        expect(out.shadow!.fallback).toBeUndefined();
+        expect(typeof out.shadow!.pct).toBe('number');
+        expect(out.shadow!.fcNow).toBeCloseTo(base.projectedCurrentFc + 2, 1);
+        // two live runs differ in their clock fields only: compare what the check decides
+        const pick = (r: any) => ({ pct: r.recommendedPctForTarget, maint: r.recommendedPct, fc: r.projectedCurrentFc, burn: r.avgConsumptionPpmPerDay, mode: r.details && r.details.bandMode, target: r.targetFcUsed });
+        expect(pick(out)).toEqual(pick(base));
+        expect((out as any).inputs && (out as any).inputs.shadowEstimator).toBeUndefined();
+    }, 60000);
+
+    it('a model that could not be used, or a failed call, is recorded with the reason', async () => {
+        const no = await computeRecommendation(Object.assign({}, bandParams, { shadowEstimator: async () => ({ model: 'model.fc.bench:sun-45', fallback: 'it started from the test of 12-05' }) }), HTML, [], undefined, archive);
+        expect(no.shadow).toMatchObject({ model: 'model.fc.bench:sun-45', fallback: 'it started from the test of 12-05' });
+        const bad = await computeRecommendation(Object.assign({}, bandParams, { shadow: { model: 'model.fc.bench:sun-45' }, shadowEstimator: async () => { throw new Error('boom'); } }), HTML, [], undefined, archive);
+        expect(bad.shadow).toMatchObject({ model: 'model.fc.bench:sun-45', fallback: 'its estimate failed: boom' });
+    }, 60000);
+
+    it('is not asked on a check as of the past (a replay or a simulation)', async () => {
+        let asked = false;
+        const asOf = new Date(archive.fc[30].ts.getTime() + 3600000);
+        const out = await computeRecommendation(Object.assign({}, bandParams, { asOf, shadowEstimator: async () => { asked = true; return { model: 'm', fallback: 'x' }; } }), HTML, [], undefined, archive);
+        expect(asked).toBe(false);
+        expect(out.shadow).toBeUndefined();
+    });
+});
+
 describe("reading the model's control input", () => {
     const T = Date.UTC(2026, 10, 10, 15);
     const good = (): ControlInput => ({ run: T - 3600000, fromReading: { t: T - DAY, fc: 8 }, fcNow: 7.4, burnPerDay: 2.1, horizonHours: 72, basis: 'v' });

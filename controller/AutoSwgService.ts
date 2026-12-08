@@ -239,6 +239,10 @@ export interface AutoSwgParams {
     chlorCycle?: { id?: number; cycleHours: number; restartsOnPower: boolean; burstFirst: boolean };
     // The shadow model's control input (SwgAssistShadow.ts), live checks only: worked out beside the applied %, never in place of it.
     shadow?: ShadowFetch;
+    // The shadow model asked the way the active model is (live checks only): fitted now, from the newest test, once the calculation knows it. When given,
+    // it takes the place of shadow. 2026-12-08: read from the line of the last check, the shadow was 8 to 12 hours old at every scheduled check and
+    // fell back each time; it never changes the applied % either way.
+    shadowEstimator?: (b: BuiltInNumbers) => Promise<ShadowFetch>;
     // The active model (SwgAssistEstimator.ts), live checks only: asked for the FC now and the burn once the newest test is known; what it gives takes
     // the place of the built-in numbers for every decision. Not recorded in the history's inputs.
     estimator?: (b: BuiltInNumbers) => Promise<EstimateChoice>;
@@ -294,7 +298,7 @@ export interface AutoSwgResult {
     // On every check: the burn and maintenance % (one decimal) as of the newest FC reading (asOf), and the suggested Trip Maintenance Multiplier with the
     // highest running average over the last AWAY_SUGGEST_LOOKBACK_DAYS days (peakBurnPpmPerDay, at the reading peakAt) it came from.
     awayBasis?: { burnPpmPerDay: number; maintenancePct: number; asOf: string; peakBurnPpmPerDay: number; peakAt: string; suggestedMultiplier: number };
-    shadow?: ShadowResult;                   // what the shadow model would have set (only when params.shadow was given)
+    shadow?: ShadowResult;                   // what the shadow model would have set (only when params.shadow or params.shadowEstimator was given)
     control?: AutoSwgControl;                // which model's numbers drove this check (only when params.estimator was given)
     bandStaleAt?: string;                    // the same: ISO time the last reading is BAND_STALE_DAYS old (highHoldDays after a test above the range), when the hold ends whatever the projection says
     bandStepAt?: string;                     // the same: ISO time for the step to the maintenance % if no check runs before it: when the projection (the active model's line, else the
@@ -1505,6 +1509,12 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
             builtIn: { fcNow: r2(builtInFc), burnPerDay: r2(builtInBurn), maintenancePct: Math.round(builtInMaint * 10) / 10 }
         };
     }
+    // The shadow model's numbers: worked out now when it is asked like the active model (shadowEstimator), else the ones read before the calculation.
+    let shadowIn: ShadowFetch | undefined = params.shadow;
+    if (params.shadowEstimator && typeof asOfMs === 'undefined') {
+        try { shadowIn = await params.shadowEstimator({ lastFcMs: lastFc.ts.getTime(), fcNow: builtInFc, burnPerDay: builtInBurn }); }
+        catch (err) { shadowIn = { model: (shadowIn && shadowIn.model) || 'the shadow model', fallback: `its estimate failed: ${err && err.message}` }; }
+    }
 
     // With the last reading this old, the projection is mostly extrapolation from an
     // average -- worth saying so rather than presenting it with the same confidence as one
@@ -1784,8 +1794,8 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
                 ppmPerHourAtFull: maxDailyPpmAtFull / swgHours, coasting: band.coasting === true
             };
             const decision = bandDecision(bandIn);
-            if (params.shadow && params.shadow.input) {
-                const inp = params.shadow.input;
+            if (shadowIn && shadowIn.input) {
+                const inp = shadowIn.input;
                 const off = sameReading(inp, lastFc.ts.getTime());
                 if (off) shadowOut = { fallback: off };
                 else {
@@ -1929,6 +1939,7 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     delete inputsUsed.superChlorRuns;
     delete inputsUsed.powerEvents;
     delete inputsUsed.shadow;   // the shadow model's input is recorded in its own log, not in the history's inputs
+    delete inputsUsed.shadowEstimator;
     delete inputsUsed.estimator;   // the active model's numbers are recorded in `control`
     delete inputsUsed.faultHours;
     delete inputsUsed.onIntervals;
@@ -1975,9 +1986,9 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
 
     // The shadow model's record: its % beside the applied one, or why its numbers were not used. It is not read by anything that sets the SWG.
     let shadow: ShadowResult | undefined;
-    if (params.shadow) {
-        const so: Partial<ShadowResult> = shadowOut || { fallback: params.shadow.fallback || (bandResult ? 'it gave no control input' : 'range control is not in use (the target mode, or Away protection)') };
-        shadow = Object.assign({ model: params.shadow.model, at: rightNow.toISOString() }, so, {
+    if (shadowIn) {
+        const so: Partial<ShadowResult> = shadowOut || { fallback: shadowIn.fallback || (bandResult ? 'it gave no control input' : 'range control is not in use (the target mode, or Away protection)') };
+        shadow = Object.assign({ model: shadowIn.model, at: rightNow.toISOString() }, so, {
             appliedPct: roundDutyCyclePct(recommendedPctForTarget), appliedMode: bandResult ? bandResult.mode : undefined,
             builtInFcNow: Math.round(builtInFc * 100) / 100, builtInBurnPerDay: Math.round(builtInBurn * 100) / 100,
             drivenBy: control && control.model ? control.basis || control.model : undefined

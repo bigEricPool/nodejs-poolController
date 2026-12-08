@@ -30,8 +30,9 @@ import { conn } from "../../../controller/comms/Comms";
 import { config } from "../../../config/Config";
 
 import { ServiceParameterError } from "../../../controller/Errors";
-import { fetchShadowInput, readShadow, recordShadow, ShadowFetch, SHADOW_KEEP_DAYS, SHADOW_MAX_AGE_MS } from "../../../controller/SwgAssistShadow";
+import { readShadow, recordShadow, ShadowFetch, SHADOW_KEEP_DAYS, SHADOW_MAX_AGE_MS } from "../../../controller/SwgAssistShadow";
 import { checkTrigger, makeEstimator } from "../../../controller/SwgAssistTrigger";
+import type { BuiltInNumbers } from "../../../controller/SwgAssistEstimator";
 import { buildCombinedHistory, buildProjectionAccuracy, buildTune, buildWhatIfSweep, cachedPageHtml, computeRecommendation, computeSwgCapacity, formatLocalDateTime, latestCheckMs, minutesToHHMM, missedScheduledCheck, nextScheduledCheck, nextWindowStartAfter, releaseCalculationCaches } from "../../../controller/AutoSwgService";
 import type { AutoSwgParams, PageReadings } from "../../../controller/AutoSwgService";
 import { appendTuneHistory, markLastTuneApplied, markLastTuneHeld, readTuneHistory } from "../../../controller/AutoSwgTuneHistory";
@@ -554,9 +555,6 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
         let since = Date.now() - cfg.stormMaxDays * 86400000;
         stormOutages = (state.autoSwg.outages || []).filter(o => o && new Date(o.to).getTime() >= since).map(o => ({ from: o.from, to: o.to }));
     }
-    // The shadow model's control input, read before the calculation (it only reads what the model kept, so it returns at once). Never fails the check.
-    let shadow: ShadowFetch | undefined;
-    if (cfg.shadowModel) { try { shadow = fetchShadowInput(cfg.shadowModel, Date.now()); } catch (err) { shadow = { model: cfg.shadowModel, fallback: `its control input failed: ${err && err.message}` }; } }
     // The active model (SwgAssistEstimator.ts): asked once the calculation knows the newest FC test. The bench reads the tests from the PoolMath archive,
     // so when the archive does not have that test yet it is brought up to date first (a top-up, shared with any already running).
     const estimator = cfg.activeModel ? makeEstimator([cfg.activeModel, cfg.backupModel], triggerAt, {
@@ -564,8 +562,22 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
         refreshArchive: sys.poolMath.shareCode ? () => requestPoolMathRefresh() : undefined,
         warn: msg => logger.warn(msg)
     }) : undefined;
+    // The shadow model, asked the same way (fitted now, from the newest test) so its record is of this check (2026-12-08: read from the line the last
+    // check drew, it was 8 to 12 hours old at every scheduled check and fell back each time). Its numbers are only recorded; they set nothing.
+    const shadowModel = cfg.shadowModel;
+    const shadowEstimator = shadowModel ? (() => {
+        const ask = makeEstimator([shadowModel], triggerAt, {
+            newestArchivedFc: () => archivedFcReadings().reduce((m, x) => Math.max(m, x.ts.getTime()), -Infinity),
+            refreshArchive: sys.poolMath.shareCode ? () => requestPoolMathRefresh() : undefined,
+            warn: msg => logger.warn(msg)
+        });
+        return async (b: BuiltInNumbers): Promise<ShadowFetch> => {
+            const c = await ask(b);
+            return c.input ? { model: shadowModel, input: c.input } : { model: shadowModel, fallback: c.skipped.map(x => x.reason).join('; ') || 'it gave no estimate' };
+        };
+    })() : undefined;
     let result = await computeRecommendation(Object.assign(autoSwgProjectionParams(cfg, { swgStartTime: swgStartTime, swgStopTime: swgStopTime }, sunTimes), {
-        shadow: shadow,
+        shadowEstimator: shadowEstimator,
         estimator: estimator,
         away: autoSwgAwayParams(cfg),
         band: autoSwgBandParams(cfg),

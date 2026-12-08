@@ -254,6 +254,37 @@ describe('the logged FC projections of SWG Assist, its copy and the plain averag
         }
         finally { Object.assign(bench, { fitAt: real.fitAt, warmFor: real.warmFor, gatherInputsAsync: real.gather, gateOpen: real.gate }); bench.estimated = undefined; bench.settings = undefined; }
     });
+    // 2026-12-08: the check after an apply ran 90 s before the archive brought in the new test, and every line kept starting from the test before it
+    it('a new test the lines do not start from yet: the scoring draws them again from it, on the last fit of each model; once', async () => {
+        const inp = setUp();
+        const bench: any = autoSwgBench;
+        const s = bench.getSettings();
+        s.enabled = true;
+        const real = { warmFor: bench.warmFor, gather: bench.gatherInputsAsync, gate: bench.gateOpen };
+        const before = last.t - 3 * H;
+        const older: any = Object.assign({}, inp, { readings: readings.slice(0, -1), intervals: inp.intervals.slice(0, -1) });
+        try {
+            bench.warmFor = async () => { };
+            bench.gateOpen = () => true;
+            // the check before the test: fits frozen and lines drawn from the test before
+            const fits = (await Promise.all(s.variants.filter((v: any) => v.kind === 'plain').map((v: any) => bench.fitAt(v, older, before, false)))).filter((x: any) => x);
+            bench.appendRows('autoSwgBenchFits.jsonl', fits);
+            await bench.fcProjections(older, fits, before);
+            expect(autoSwgBench.fcRuns('plain14', before - DAY_MS, now)[0].from).toBe(readings[readings.length - 2].t);
+            // the test arrives: scored, and the lines drawn again from it
+            bench.gatherInputsAsync = async () => inp;
+            await autoSwgBench.onReadings(now);
+            const runs = autoSwgBench.fcRuns('plain14', before - DAY_MS, now + DAY_MS);
+            expect(runs.length).toBe(2);
+            expect(runs[1]).toMatchObject({ run: now, from: last.t, afterTest: true });
+            expect(runs[1].points[0]).toEqual([last.t, last.fc]);
+            expect(autoSwgBench.fcRuns('plain7', before - DAY_MS, now + DAY_MS).pop().from).toBe(last.t);
+            // scoring again with no newer test draws nothing more
+            await autoSwgBench.onReadings(now + H);
+            expect(autoSwgBench.fcRuns('plain14', before - DAY_MS, now + DAY_MS).length).toBe(2);
+        }
+        finally { Object.assign(bench, { warmFor: real.warmFor, gatherInputsAsync: real.gather, gateOpen: real.gate }); s.enabled = false; bench.settings = undefined; }
+    });
     it("when an active model set the %, the exact model (SWG Assist as it ran) takes that model's burn", async () => {
         const saved = record.outputs;
         record.outputs = Object.assign({}, saved, { avgConsumptionPpmPerDay: 3.1, control: { model: 'model.fc.bench:plain14', builtIn: { fcNow: 8.4, burnPerDay: 1.8, maintenancePct: 30 } } }) as any;
