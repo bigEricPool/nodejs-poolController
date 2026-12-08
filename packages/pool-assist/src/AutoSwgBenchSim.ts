@@ -397,15 +397,17 @@ function simIntervals(fcs: SimReading[], sw: SimSwg[], from: number): Interval[]
     return out;
 }
 
-// A plain average: the consumption per day since the newest reading at least windowDays old, at full weight.
-export function plainProjector(windowDays: number): Projector {
+// A plain average: the consumption per day since the newest reading at least windowDays old, at full weight. With `perFc` the average per ppm of
+// FC, applied at the last reading's FC (held, as the model projectors hold it).
+export function plainProjector(windowDays: number, perFc?: boolean): Projector {
     return {
-        name: `plain${windowDays}`,
+        name: `plain${windowDays}${perFc ? '-fc' : ''}`,
         project: c => {
             const last = c.fcs.filter(e => e.t <= c.t).slice(-1)[0];
             if (!last) return undefined;
-            const rate = plainRate(simIntervals(c.fcs, c.sw, c.t - (windowDays + 30) * DAY_MS), c.t, windowDays);
-            if (typeof rate !== 'number') return undefined;
+            const perPpm = plainRate(simIntervals(c.fcs, c.sw, c.t - (windowDays + 30) * DAY_MS), c.t, windowDays, undefined, perFc);
+            if (typeof perPpm !== 'number') return undefined;
+            const rate = perFc ? perPpm * Math.max(0, last.fc) : perPpm;
             const days = (c.t - last.t) / DAY_MS;
             return { projected: last.fc + genSince(c.model, c.sw, last.t, c.t) - rate * days, avg: rate, elDays: days, lastT: last.t, lastV: last.fc };
         }

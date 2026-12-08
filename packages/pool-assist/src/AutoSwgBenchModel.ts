@@ -26,6 +26,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // a and b are refitted at each check on the FC intervals of the last fitDays days (ridge least squares). The chlorine made in the gap (the cell, from
 // its hourly output log through the 3-hour cycle count, plus any liquid chlorine) is the same for every variant, so only the loss is compared.
 // A plain variant is the app's flat average: the consumption since the newest reading at least windowDays old, per day, times the gap.
+// With steadyFc the steady part is per ppm of FC (b x FC(h) / 24, b in 1/day) instead of flat, for a plain variant and a model alike: the burn
+// rises and falls with FC (2026-12-08: the 11-20 to 12-05 trip ran FC from 9 to 16, and every flat burn projected 22-24 against a test of 16).
 //
 // A miss is the test minus the projection; it equals the projected loss minus the actual loss.
 
@@ -512,6 +514,8 @@ export interface FcReading { t: number; fc: number; }
 export interface Interval { t1: number; f1: number; t2: number; f2: number; gen: number; }
 export function consumption(iv: Interval): number { return iv.gen - (iv.f2 - iv.f1); }
 export function gapDays(iv: { t1: number; t2: number }): number { return (iv.t2 - iv.t1) / DAY_MS; }
+// The FC-days of an interval (ppm x days): FC straight between its two readings, over the gap. The steady term's column with steadyFc.
+export function fcDays(iv: { t1: number; t2: number; f1: number; f2: number }): number { return gapDays(iv) * Math.max(0, (iv.f1 + iv.f2) / 2); }
 
 // The index of the first row that ends after t (rows are oldest first).
 export function firstRowAfter(rows: { t: number }[], t: number): number {
@@ -602,6 +606,8 @@ export interface BenchVariant {
     ph?: boolean;               // model: plus b3 x (pH - PH_REF) per day, b3 fitted (the hour's pH: the newest test before it)
     dilution?: boolean;         // any kind: FC follows the water balance (rain and added water dilute it, evaporation concentrates it, see
                                 // AutoSwgBenchWater.ts), a known loss taken out before fitting and added to the projection; nothing about it is fitted
+    steadyFc?: boolean;         // plain and model: the steady burn is per ppm of FC (b x FC a day) instead of a flat b a day; a plain variant's average
+                                // is then the consumption over the FC-days of its window (plainRate), and the projection follows FC hour by hour
 }
 
 // SWG Assist's own projection, exactly as it logged it (its projected FC points and the numbers of its calculation): the exact model. Model a
@@ -634,6 +640,10 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     { id: 'solar-cya-45', version: 1, kind: 'model', sun: 'solarTemp', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Solar sensor x FC/CYA, 45-day fit' },
     { id: 'sun-ph-45', version: 1, kind: 'model', sun: 'pool', fcTerm: 'none', ph: true, fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', label: 'Pool sun plus pH (the regression), 45-day fit' },
     { id: 'sun-cya-45-dil', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 45, ridge: 0.5, fcPath: 'model', cya: 'path', dilution: true, label: 'Pool sun x FC/CYA plus the water balance, 45-day fit' },
+    // 2026-12-08: the burn per ppm of FC (the Dec trip: the burn at FC 15 after the return, 0.78 a day with the SWG at 0%, against 0.50 at FC 10 before it)
+    { id: 'plain14-fc', version: 1, kind: 'plain', windowDays: 14, steadyFc: true, label: '14-day average per ppm of FC (the burn rises with FC)' },
+    { id: 'plain14-fc-dil', version: 1, kind: 'plain', windowDays: 14, steadyFc: true, dilution: true, label: '14-day average per ppm of FC plus the water balance' },
+    { id: 'sun-cya-30-fcsteady', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 30, ridge: 0.5, fcPath: 'model', cya: 'path', steadyFc: true, label: 'Pool sun x FC/CYA plus a steady burn per ppm of FC, 30-day fit' },
     // 2026-11-22: SWG Assist's own projection as a model of its own, a step toward choosing the model SWG Assist uses
     { id: EXACT_VARIANT, version: 1, kind: 'live', label: 'SWG Assist\'s projection as it ran (the built-in calculation or the active model in use at each check)' },
 ];
@@ -668,7 +678,7 @@ export function shortNameOf(v: BenchVariant, liveDays: number = 14): string {
     const water = v.dilution ? ' +water' : '';
     if (v.kind === 'live') return 'SWG Assist' + water;
     if (v.kind === 'copy') return `day-weighted avg${water} ${liveDays}d`;
-    if (v.kind === 'plain') return `flat avg${water} ${v.windowDays || 14}d`;
+    if (v.kind === 'plain') return `${v.steadyFc ? 'per-FC' : 'flat'} avg${water} ${v.windowDays || 14}d`;
     const sun: { [k: string]: string } = { pool: 'sun', station: 'station sun', poolHourHigh: 'hour-high sun', clearPool: 'clear-sky sun', solarTemp: 'solar', none: 'no sun' };
     let s = sun[v.sun || 'pool'] || String(v.sun);
     if (v.fcTerm === 'fc') s += ' x FC';
@@ -678,6 +688,7 @@ export function shortNameOf(v: BenchVariant, liveDays: number = 14): string {
     if (v.ph) s += ' +pH';
     if (v.cya !== 'path') s += ' held CYA';
     if (v.fcPath === 'held') s += ' held FC';
+    if (v.steadyFc) s += ' +b x FC';
     return `${s}${water} ${v.fitDays || 30}d`;
 }
 
@@ -855,8 +866,9 @@ export function ridgeSolve(X: number[][], y: number[], ridge: number): number[] 
 }
 
 // The app's flat average as of `asOf`: the consumption since the newest reading at least `windowDays` old (or the oldest there is), per day.
-// `intervals` are every consecutive pair of readings, oldest first; only those that end at or before asOf count.
-export function plainRate(intervals: Interval[], asOf: number, windowDays: number, netOf?: (iv: Interval) => number): number | undefined {
+// `intervals` are every consecutive pair of readings, oldest first; only those that end at or before asOf count. With `perFc` the same consumption
+// over the same intervals' FC-days (fcDays): the average per ppm of FC, per day.
+export function plainRate(intervals: Interval[], asOf: number, windowDays: number, netOf?: (iv: Interval) => number, perFc?: boolean): number | undefined {
     const known = intervals.filter(iv => iv.t2 <= asOf);
     if (!known.length) return undefined;
     const last = known[known.length - 1].t2;
@@ -864,8 +876,9 @@ export function plainRate(intervals: Interval[], asOf: number, windowDays: numbe
     while (j > 0 && known[j].t1 > last - windowDays * DAY_MS) j--;
     const span = (last - known[j].t1) / DAY_MS;
     if (!(span > 0)) return undefined;
-    let c = 0;
-    for (let k = j; k < known.length; k++) c += consumption(known[k]) - (netOf ? netOf(known[k]) : 0);
+    let c = 0, fd = 0;
+    for (let k = j; k < known.length; k++) { c += consumption(known[k]) - (netOf ? netOf(known[k]) : 0); fd += fcDays(known[k]); }
+    if (perFc) return fd > 0 ? c / fd : undefined;
     return c / span;
 }
 
@@ -891,7 +904,7 @@ export function fitVariant(v: BenchVariant, intervals: Interval[], rows: BenchHo
             const real = { share: 1 };
             const s = sunFeature(v, rows, iv.t1, iv.t2, cya, t => iv.f1 + (iv.f2 - iv.f1) * (t - iv.t1) / (iv.t2 - iv.t1), undefined, c, undefined, real);
             if (typeof s !== 'number') continue;
-            const x = [s, gapDays(iv)];
+            const x = [s, v.steadyFc ? fcDays(iv) : gapDays(iv)];
             if (v.rainWash) x.push(rainBetween(rows, iv.t1, iv.t2));
             if (v.ph) x.push(phBetween(rows, iv.t1, iv.t2));
             const inside = isLong(iv) ? (iv.t2 - Math.max(iv.t1, asOf - L)) / (iv.t2 - iv.t1) : 1;
@@ -909,7 +922,7 @@ export function fitVariant(v: BenchVariant, intervals: Interval[], rows: BenchHo
         if (!best || sse < best.sse - 1e-9) best = { w: w, c: c, n: nShort, nLong: nLong, sse: sse };
     }
     if (!best) {
-        const r = plainRate(intervals, asOf, 14, v.dilution ? (iv => intervalDilution(iv, rows)) : undefined);
+        const r = plainRate(intervals, asOf, 14, v.dilution ? (iv => intervalDilution(iv, rows)) : undefined, v.steadyFc);
         return typeof r === 'number' ? { a: 0, b: r, n: nUsed, fallback: 'plain14', plainRate: r } : undefined;
     }
     const fit: Fit = { a: best.w[0], b: best.w[1], n: best.n };
@@ -941,7 +954,7 @@ export function projectLoss(v: BenchVariant, fit: Fit, rows: BenchHour[], cyaTes
         const h = fhour(i);
         return h ? h.dil : undefined;
     };
-    if (fit.fallback === 'plain14') return fit.b * days + (v.dilution ? dilutionLoss(rows, t1, t2, () => f1, dilAt) : 0);
+    if (fit.fallback === 'plain14') return plainLoss(v, fit.b, rows, t1, f1, t2, dilAt);
     const cya = cyaFor(v, cyaTests, asOf);
     const heldTemp = forecast && fit.c ? rowTemp(rows, firstRowAfter(rows, asOf) - 1) : undefined;
     // the rain wash-in: the rain that happened (nowcast) or the forecast's (a forecast without one expects no rain)
@@ -955,7 +968,7 @@ export function projectLoss(v: BenchVariant, fit: Fit, rows: BenchHour[], cyaTes
         if (typeof s !== 'number') return undefined;
         let rain = 0;
         if (b2) for (let i = firstRowAfter(rows, t1); i < rows.length && rows[i].t <= t2; i++) rain += rainOf(i);
-        return fit.a * s + fit.b * days + b2 * rain + (b3 ? b3 * phBetween(rows, t1, t2, phOf) : 0) + (v.dilution ? dilutionLoss(rows, t1, t2, () => f1, dilAt) : 0);
+        return fit.a * s + fit.b * (v.steadyFc ? Math.max(0, f1) : 1) * days + b2 * rain + (b3 ? b3 * phBetween(rows, t1, t2, phOf) : 0) + (v.dilution ? dilutionLoss(rows, t1, t2, () => f1, dilAt) : 0);
     }
     let fc = f1, loss = 0, t = t1;
     const term = v.sun || 'pool';
@@ -973,7 +986,7 @@ export function projectLoss(v: BenchVariant, fit: Fit, rows: BenchHour[], cyaTes
             if (b2) sunLoss += b2 * rainOf(i);
             if (b3) { const p = phOf(i); if (typeof p === 'number') sunLoss += b3 * (p - PH_REF) / 24; }
         }
-        let step = sunLoss + fit.b * part / 24;
+        let step = sunLoss + fit.b * (v.steadyFc ? Math.max(0, fc) : 1) * part / 24;
         if (v.dilution) { const d = dilAt(i); if (typeof d === 'number') step += Math.max(0, fc) * (1 - d) * part; }
         loss += step;
         fc = Math.max(0, fc + r.gen * part - step);
@@ -981,7 +994,7 @@ export function projectLoss(v: BenchVariant, fit: Fit, rows: BenchHour[], cyaTes
         t = end;
     }
     // a gap that runs past the rows: the steady part only
-    if (t < t2) loss += fit.b * (t2 - t) / DAY_MS;
+    if (t < t2) loss += fit.b * (v.steadyFc ? Math.max(0, fc) : 1) * (t2 - t) / DAY_MS;
     return loss;
 }
 
@@ -1025,21 +1038,34 @@ export function swgPlanAt(entries: { ts: number; ppmPerDay: number; hrs: number 
     for (const e of entries || []) if (e && isFinite(e.ts) && e.ts <= t && (!best || e.ts >= best.ts)) best = e;
     return best && typeof best.ppmPerDay === 'number' ? { ppmPerDay: best.ppmPerDay, hrs: best.hrs } : undefined;
 }
-// A plain variant's FC hour by hour from (t1, f1) to t2: the rows' chlorine less the rate, and the water balance with `dilution`. `dilAt` is a
-// row's factor (a forecast's for hours ahead).
+// A plain variant's FC hour by hour from (t1, f1) to t2: the rows' chlorine less the rate (times FC with steadyFc), and the water balance with
+// `dilution`. `dilAt` is a row's factor (a forecast's for hours ahead).
 export function plainPath(v: BenchVariant, rate: number, rows: BenchHour[], t1: number, f1: number, t2: number, dilAt: (i: number) => number | undefined, trace: (t: number, fc: number) => void): number {
-    let fc = f1;
+    return plainWalk(v, rate, rows, t1, f1, t2, dilAt, trace).fc;
+}
+function plainWalk(v: BenchVariant, rate: number, rows: BenchHour[], t1: number, f1: number, t2: number, dilAt: (i: number) => number | undefined, trace?: (t: number, fc: number) => void): { fc: number; loss: number; t: number } {
+    let fc = f1, loss = 0, t = t1;
     for (let i = firstRowAfter(rows, t1); i < rows.length && rows[i].t - HOUR_MS < t2; i++) {
         const r = rows[i];
         const end = Math.min(r.t, t2);
         const part = (end - Math.max(r.t - HOUR_MS, t1)) / HOUR_MS;
         if (!(part > 0)) continue;
-        let step = rate * part / 24;
+        let step = rate * (v.steadyFc ? Math.max(0, fc) : 1) * part / 24;
         if (v.dilution) { const d = dilAt(i); if (typeof d === 'number') step += Math.max(0, fc) * (1 - d) * part; }
+        loss += step;
         fc = Math.max(0, fc + r.gen * part - step);
-        trace(end, fc);
+        if (trace) trace(end, fc);
+        t = end;
     }
-    return fc;
+    return { fc: fc, loss: loss, t: t };
+}
+// The loss a plain rate projects from (t1, f1) to t2 (also a model's plain fallback). Flat: the rate times the gap, plus the water balance with FC held
+// at f1 (as before steadyFc). With steadyFc FC follows the rows' chlorine less the loss hour by hour (plainPath), and a gap that runs past the rows
+// keeps the last FC. `dilAt` is a row's factor (the rows' own when not given).
+export function plainLoss(v: BenchVariant, rate: number, rows: BenchHour[], t1: number, f1: number, t2: number, dilAt?: (i: number) => number | undefined): number {
+    if (!v.steadyFc) return rate * (t2 - t1) / DAY_MS + (v.dilution ? dilutionLoss(rows, t1, t2, () => f1, dilAt) : 0);
+    const w = plainWalk(v, rate, rows, t1, f1, t2, dilAt || (i => rows[i].dil));
+    return w.loss + (w.t < t2 ? rate * Math.max(0, w.fc) * (t2 - w.t) / DAY_MS : 0);
 }
 
 // ---------------------------------------------------------------- replay (as the 2026-11-13 offline run did it)
@@ -1055,8 +1081,8 @@ export function replayVariant(v: BenchVariant, intervals: Interval[], rows: Benc
         if (iv.t1 < from || iv.t1 >= to || iv.t2 - iv.t1 <= minGap || iv.t1 <= firstFitFrom) continue;
         let proj: number | undefined, fit: Fit | undefined;
         if (v.kind === 'plain') {
-            const r = plainRate(intervals, iv.t1, v.windowDays || 14, v.dilution ? (x => intervalDilution(x, rows)) : undefined);
-            if (typeof r === 'number') proj = r * gapDays(iv) + (v.dilution ? dilutionLoss(rows, iv.t1, iv.t2, () => iv.f1) : 0);
+            const r = plainRate(intervals, iv.t1, v.windowDays || 14, v.dilution ? (x => intervalDilution(x, rows)) : undefined, v.steadyFc);
+            if (typeof r === 'number') proj = plainLoss(v, r, rows, iv.t1, iv.f1, iv.t2);
         }
         else if (v.kind === 'model') {
             fit = fitVariant(v, intervals.filter(x => x.t1 >= firstFitFrom), rows, cyaTests, iv.t1);

@@ -52,7 +52,7 @@ import {
     BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, buildHourlyInputsSteps, chlorinePpm,
     assignTags, CyaSource, EXACT_VARIANT, migrateLiveVariant, moveLiveScores, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, dailyCoverage, InputStarts, inputStarts,
     Interval, intervalsFrom, isTripGap, rowsWithTests, tripSummary, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
-    ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, swgPlanAt, plainPath, VARIANT_TAGS, warmSun
+    ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, swgPlanAt, plainPath, plainLoss, VARIANT_TAGS, warmSun
 } from './AutoSwgBenchModel';
 import { balanceFactor, gateSensorLevels, meanDepthInches, normalizeWaterSettings, sensorLevelEvents, WaterBalance, WaterCalibration, waterCalibration, WaterEvent, waterLog, WaterSettings } from './AutoSwgBenchWater';
 import { levelSource, sourcesAvailable } from './sources';
@@ -203,6 +203,7 @@ export function normalizeVariant(raw: any): BenchVariant | undefined {
         if (raw.ph === true) v.ph = true;
     }
     if (raw.dilution === true) v.dilution = true;
+    if ((kind === 'plain' || kind === 'model') && raw.steadyFc === true) v.steadyFc = true;
     return v;
 }
 
@@ -628,7 +629,7 @@ class AutoSwgBench {
         const row: BenchFitRow = { t: t, id: v.id, v: v.version };
         if (replay) row.replay = true;
         if (v.kind === 'plain') {
-            const r = plainRate(inp.intervals, t, v.windowDays || 14, v.dilution ? (iv => intervalDilution(iv, inp.rows)) : undefined);
+            const r = plainRate(inp.intervals, t, v.windowDays || 14, v.dilution ? (iv => intervalDilution(iv, inp.rows)) : undefined, v.steadyFc);
             if (typeof r !== 'number') return undefined;
             row.fit = { a: 0, b: r, n: 0, plainRate: r };
             return row;
@@ -661,7 +662,7 @@ class AutoSwgBench {
             const modes: ('nowcast' | 'forecast')[] = v.kind === 'model' ? ['nowcast', 'forecast'] : ['nowcast'];
             for (const mode of modes) {
                 let loss: number | undefined, saved = false;
-                if (v.kind === 'plain') loss = fit.fit.b * (test.t - start.t) / DAY_MS + (v.dilution ? dilutionLoss(inp.rows, start.t, test.t, () => start.fc) : 0);
+                if (v.kind === 'plain') loss = plainLoss(v, fit.fit.b, inp.rows, start.t, start.fc, test.t);
                 else if (v.kind === 'copy') {
                     // what SWG Assist's own calculation expected a minute before the test, knowing the tests up to the start (as its projection log does)
                     const proj = this.projectorFor(inp);
@@ -681,8 +682,9 @@ class AutoSwgBench {
                     t: test.t, id: v.id, v: v.version, horizon: horizon, mode: mode, t1: start.t, f1: start.fc, test: test.fc,
                     proj: Math.round(proj * 100) / 100, miss: Math.round((test.fc - proj) * 100) / 100, days: Math.round(gapDays({ t1: start.t, t2: test.t }) * 100) / 100, fitAt: fit.t
                 };
-                // the sun's share of the projected loss: what is left after the steady demand (and the rain wash-in)
-                if (v.kind === 'model' && !fit.fit.fallback && loss > 0) row.sunShare = round(Math.max(0, Math.min(1, 1 - fit.fit.b * days / loss)));
+                // the sun's share of the projected loss: what is left after the steady demand (and the rain wash-in); not for a steady burn per ppm of
+                // FC, whose size depends on the FC path inside the gap
+                if (v.kind === 'model' && !fit.fit.fallback && !v.steadyFc && loss > 0) row.sunShare = round(Math.max(0, Math.min(1, 1 - fit.fit.b * days / loss)));
                 if (saved) row.wx = 'saved';
                 if (v.kind === 'model' && fit.fit.fallback) row.fallback = true;
                 this.markRow(row, inp, gen);
@@ -1917,7 +1919,7 @@ class AutoSwgBench {
             const projectors: Projector[] = [liveProjector()];
             for (const v of s.variants) {
                 if (v.retired) continue;
-                if (v.kind === 'plain') projectors.push(plainProjector(v.windowDays || 14));
+                if (v.kind === 'plain') projectors.push(plainProjector(v.windowDays || 14, v.steadyFc));
                 else if (v.kind === 'model' && inp.rows.some(r => typeof r.sun === 'number')) projectors.push(modelProjector(v));
             }
             const mainModel = s.variants.find(v => v.id === 'sun-cya-30' && !v.retired) || s.variants.find(v => v.kind === 'model' && !v.retired);

@@ -110,6 +110,7 @@ export function sameTests(series: CompareSeries[], mainId: string | undefined, m
 // that apply to its kind.
 function settingsOf(v: BenchVariant): { [k: string]: any } {
     const s: { [k: string]: any } = { kind: v.kind, dilution: v.dilution === true };
+    if (v.kind === 'plain' || v.kind === 'model') s.steadyFc = v.steadyFc === true;
     if (v.kind === 'plain') s.windowDays = v.windowDays ?? 14;
     if (v.kind === 'model') Object.assign(s, {
         sun: v.sun ?? 'pool', fcTerm: v.fcTerm ?? 'fcCya', fitDays: v.fitDays ?? 30, ridge: v.ridge ?? 0.5, fcPath: v.fcPath ?? 'model', cya: v.cya ?? 'held',
@@ -119,7 +120,7 @@ function settingsOf(v: BenchVariant): { [k: string]: any } {
 }
 export const GROUP_LABELS: { [field: string]: string } = {
     sun: 'Sun source', cya: 'CYA between tests', fitDays: 'Days the fit uses', temp: 'Water temperature', rainWash: 'Rain wash-in', dilution: 'Water balance',
-    ph: 'pH term', windowDays: 'Averaging window', fcTerm: 'FC term', fcPath: 'FC inside the gap', ridge: 'Ridge strength', minIntervals: 'Fewest intervals to fit', minGapDays: 'Shortest gap'
+    ph: 'pH term', steadyFc: 'Steady burn', windowDays: 'Averaging window', fcTerm: 'FC term', fcPath: 'FC inside the gap', ridge: 'Ridge strength', minIntervals: 'Fewest intervals to fit', minGapDays: 'Shortest gap'
 };
 const SUN_WORDS: { [k: string]: string } = { none: 'no sun', station: 'station sun', pool: 'pool sun', poolHourHigh: 'pool sun from the hour highs', clearPool: 'clear-sky pool sun', solarTemp: 'the solar sensor' };
 export function changeText(field: string, from: any, to: any): string {
@@ -133,6 +134,7 @@ export function changeText(field: string, from: any, to: any): string {
         case 'rainWash': return on(to, 'the rain wash-in term');
         case 'dilution': return on(to, 'the water balance');
         case 'ph': return on(to, 'the pH term');
+        case 'steadyFc': return to ? 'a steady burn per ppm of FC instead of a flat one' : 'a flat steady burn instead of one per ppm of FC';
         case 'fcTerm': { const w: { [k: string]: string } = { fcCya: 'sun x FC/CYA', fc: 'sun x FC', none: 'sun alone' }; return `${w[to] || to} instead of ${w[from] || from}`; }
         case 'fcPath': return to === 'held' ? 'FC held at the start reading inside the gap instead of following the model' : 'FC following the model inside the gap instead of held';
         default: return `${field} ${to} instead of ${from}`;
