@@ -113,7 +113,9 @@ export const benchHistorySource = {
             { kind: 'taPath', name: 'TA Between Tests', unit: 'ppm', group: GROUP, style: 'line', future: true, view: 'TA' },
             { kind: 'cyaPath', name: 'CYA Path', unit: 'ppm', group: GROUP, style: 'line', future: true, view: 'CYA' }
         ];
-        return fixed.concat(bench().fcVariants().map((v: any): BenchHistoryKind => ({ kind: `fc:${v.id}`, name: fcLineName(v, bench().liveWindowDays()), unit: "ppm", group: "fc", style: "line", future: true, view: "FC" })));
+        // a model whose last fit fell back to the 14-day plain average says so in its name (2026-12-08: twelve lines drew the same path)
+        const fell = bench().fellBackNow();
+        return fixed.concat(bench().fcVariants().map((v: any): BenchHistoryKind => ({ kind: `fc:${v.id}`, name: fcLineName(v, bench().liveWindowDays()) + (fell.has(v.id) ? ' (plain 14 d: too few tests to fit)' : ''), unit: "ppm", group: "fc", style: "line", future: true, view: "FC" })));
     },
     series(kinds: string[], from: number, to: number): { [kind: string]: BenchHistoryPoint[] } {
         const out: { [kind: string]: BenchHistoryPoint[] } = {};
