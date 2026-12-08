@@ -1017,7 +1017,9 @@ export function normalizeScoring(raw: any): ScoringSettings {
     s.minGapN = Math.round(s.minGapN);
     return s;
 }
-export type ScoreFlag = 'longGap' | 'thinInputs' | 'implausible';
+// fallback: the model had too few intervals to fit (minIntervals) and scored the 14-day plain average under its name (2026-12-08: after the trip's
+// 15-day gap twelve models scored as one).
+export type ScoreFlag = 'longGap' | 'thinInputs' | 'implausible' | 'fallback';
 // When each input's log begins in the rows: the first hour with generation, pump time and sun. An hour before an input's log began does not count
 // against the coverage (a pair is thin when its logs have holes, not because a log is newer than the pair).
 export interface InputStarts { gen?: number; pump?: number; sun?: number; }
@@ -1045,11 +1047,12 @@ export function spanCoverage(rows: BenchHour[], t1: number, t2: number, starts: 
     return n ? ok / n : 0;
 }
 // The flags of a scored pair: `gen` is the chlorine credited over the gap, `cov` its input coverage (either may be missing on older rows).
-export function scoreFlags(r: { days: number; proj: number; f1: number; gen?: number; cov?: number }, s: ScoringSettings): ScoreFlag[] {
+export function scoreFlags(r: { days: number; proj: number; f1: number; gen?: number; cov?: number; fallback?: boolean }, s: ScoringSettings): ScoreFlag[] {
     const f: ScoreFlag[] = [];
     if (r.days > s.maxGapDays) f.push('longGap');
     if (typeof r.cov === 'number' && r.cov < s.minCoverage) f.push('thinInputs');
     if (r.proj < 0 || (typeof r.gen === 'number' && r.proj > r.f1 + r.gen + 1e-6)) f.push('implausible');
+    if (r.fallback) f.push('fallback');
     return f;
 }
 
@@ -1085,7 +1088,7 @@ export interface ScoreStats {
     n: number; mae?: number; bias?: number; halfWidth90?: number; p5?: number; p95?: number;
     byGap: GapStats[];
     nAll?: number;                                                              // with the flagged pairs
-    excluded?: { longGap: number; thinInputs: number; implausible: number };   // a pair with two flags counts in both
+    excluded?: { longGap: number; thinInputs: number; implausible: number; fallback: number };   // a pair with two flags counts in both
 }
 export const GAP_BANDS: [string, number, number][] = [['under 2 d', 0, 2], ['2-4 d', 2, 4], ['4-7 d', 4, 7], ['7 d or more', 7, Infinity]];
 
@@ -1099,7 +1102,7 @@ export function scoreSummary<T extends { miss: number; days: number }>(all: T[],
     const out: ScoreStats = { n: rows.length, byGap: [] };
     if (opts.flagsOf) {
         out.nAll = all.length;
-        out.excluded = { longGap: 0, thinInputs: 0, implausible: 0 };
+        out.excluded = { longGap: 0, thinInputs: 0, implausible: 0, fallback: 0 };
         for (const f of flags) for (const x of f) out.excluded[x]++;
     }
     if (rows.length) {

@@ -82,9 +82,17 @@ describe('the summary', () => {
         const s = scoreSummary(pairs, { flagsOf: r => scoreFlags(r, S), minGapN: 1 });
         expect(s.n).toBe(4);
         expect(s.nAll).toBe(6);
-        expect(s.excluded).toEqual({ longGap: 1, thinInputs: 0, implausible: 1 });
+        expect(s.excluded).toEqual({ longGap: 1, thinInputs: 0, implausible: 1, fallback: 0 });
         expect(s.mae).toBeCloseTo((1 + 1 + 0.5 + 2) / 4, 9);
         expect(s.byGap.find(g => g.label === '7 d or more')).toEqual({ label: '7 d or more', n: 0, flagged: 1 });
+    });
+    it('a pair scored on the 14-day plain fallback is flagged and left out like the others', () => {
+        const withFallback = pairs.concat([Object.assign({ proj: 6, f1: 6, gen: 2, cov: 1, miss: 0.2, days: 3, fallback: true })]);
+        const s = scoreSummary(withFallback, { flagsOf: r => scoreFlags(r, S), minGapN: 1 });
+        expect(scoreFlags({ days: 3, proj: 6, f1: 6, gen: 2, cov: 1, fallback: true }, S)).toEqual(['fallback']);
+        expect(s.n).toBe(4);
+        expect(s.nAll).toBe(7);
+        expect(s.excluded).toEqual({ longGap: 1, thinInputs: 0, implausible: 1, fallback: 1 });
     });
     it('shows a gap band\'s width only from minGapN pairs on', () => {
         const s = scoreSummary(pairs, { flagsOf: r => scoreFlags(r, S), minGapN: 3 });

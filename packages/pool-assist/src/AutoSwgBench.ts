@@ -132,6 +132,7 @@ export interface BenchScoreRow {
     t1: number; f1: number; test: number; proj: number; miss: number; days: number; fitAt?: number; replay?: boolean;
     sunShare?: number; revisedProj?: number; revisedMiss?: number; revisedAt?: number;
     gen?: number; cov?: number; flags?: ScoreFlag[];
+    fallback?: boolean;   // a model scored on its 14-day plain fallback (too few intervals to fit), flagged 'fallback'
     liveWas?: number;   // a live row: the projection it was first scored with, when SWG Assist's projection at that test was worked out again since
     adj?: number;       // a live row of a variant with dilution: what the water balance adds to SWG Assist's projection (kept when the point is worked out again)
     wx?: 'saved';       // a forecast row that used the weather forecast saved at the check (AutoSwgBenchForecast.ts); without it it knew only the clearness
@@ -680,6 +681,7 @@ class AutoSwgBench {
                 // the sun's share of the projected loss: what is left after the steady demand (and the rain wash-in)
                 if (v.kind === 'model' && !fit.fit.fallback && loss > 0) row.sunShare = round(Math.max(0, Math.min(1, 1 - fit.fit.b * days / loss)));
                 if (saved) row.wx = 'saved';
+                if (v.kind === 'model' && fit.fit.fallback) row.fallback = true;
                 this.markRow(row, inp, gen);
                 if (replay) row.replay = true;
                 out.push(row);
@@ -1301,10 +1303,22 @@ class AutoSwgBench {
 
     public scores(days: number): BenchScoreRow[] {
         const from = Date.now() - days * DAY_MS;
-        return this.readRows<BenchScoreRow>(SCORES_FILE).filter(r => r.t >= from).sort((a, b) => a.t - b.t);
+        const fell = this.fallbackOf();
+        return this.readRows<BenchScoreRow>(SCORES_FILE).filter(r => r.t >= from).sort((a, b) => a.t - b.t).map(r => fell(r) && !r.fallback ? Object.assign({}, r, { fallback: true }) : r);
+    }
+    // The models whose newest live fit fell back to the 14-day plain average (too few intervals to fit).
+    public fellBackNow(): Set<string> {
+        const last = new Map<string, BenchFitRow>();
+        for (const f of this.readRows<BenchFitRow>(FITS_FILE)) if (f && !f.replay && (!last.has(f.id) || f.t >= last.get(f.id)!.t)) last.set(f.id, f);
+        return new Set(Array.from(last.values()).filter(f => f.fit && f.fit.fallback).map(f => f.id));
+    }
+    // Whether a score row was made on a model's 14-day plain fallback: kept on the row since 2026-12-08; for an older row, from its fit if still kept.
+    private fallbackOf(): (r: BenchScoreRow) => boolean {
+        const fellBack = new Set(this.readRows<BenchFitRow>(FITS_FILE).filter(f => f && f.fit && f.fit.fallback).map(f => `${f.id}|${f.v}|${f.t}|${!!f.replay}`));
+        return r => !!r.fallback || (typeof r.fitAt === 'number' && fellBack.has(`${r.id}|${r.v}|${r.fitAt}|${!!r.replay}`));
     }
     public scoresCsv(days: number): string {
-        const cols = ['t', 'id', 'v', 'horizon', 'mode', 'replay', 't1', 'f1', 'test', 'proj', 'miss', 'days', 'fitAt', 'sunShare', 'revisedProj', 'revisedMiss', 'revisedAt', 'gen', 'cov', 'flags'];
+        const cols = ['t', 'id', 'v', 'horizon', 'mode', 'replay', 't1', 'f1', 'test', 'proj', 'miss', 'days', 'fitAt', 'sunShare', 'revisedProj', 'revisedMiss', 'revisedAt', 'gen', 'cov', 'flags', 'fallback'];
         const iso = (x: any) => typeof x === 'number' && x > 1e12 ? new Date(x).toISOString() : x;
         const cell = (x: any) => typeof x === 'undefined' ? '' : Array.isArray(x) ? x.join(' ') : String(x);
         return [cols.join(',')].concat(this.scores(days).map(r => cols.map(c => cell(iso((r as any)[c]))).join(','))).join('\n') + '\n';
@@ -1389,7 +1403,8 @@ class AutoSwgBench {
         // flagged pairs (see scoreFlags) are judged with today's settings, the same way for live and every challenger; they stay in the rows but out of
         // the headline figures and the paired difference
         const sc = s.scoring;
-        const flagsOf = (r: BenchScoreRow) => scoreFlags(r, sc);
+        const fell = this.fallbackOf();
+        const flagsOf = (r: BenchScoreRow) => scoreFlags(fell(r) && !r.fallback ? Object.assign({}, r, { fallback: true }) : r, sc);
         // the baseline's misses by test, for the live rows or the replay rows and a horizon (its nowcast: what it projected with the weather that happened)
         const base = s.variants.find(v => v.id === BASELINE_VARIANT && !v.retired);
         const baseBy = new Map<string, Map<number, number>>();
