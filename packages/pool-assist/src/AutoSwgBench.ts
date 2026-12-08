@@ -51,7 +51,7 @@ import {
 import {
     BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, buildHourlyInputsSteps, chlorinePpm,
     assignTags, CyaSource, EXACT_VARIANT, migrateLiveVariant, moveLiveScores, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, dailyCoverage, InputStarts, inputStarts,
-    Interval, intervalsFrom, isTripGap, tripSummary, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
+    Interval, intervalsFrom, isTripGap, rowsWithTests, tripSummary, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
     ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, swgPlanAt, plainPath, VARIANT_TAGS, warmSun
 } from './AutoSwgBenchModel';
 import { balanceFactor, gateSensorLevels, meanDepthInches, normalizeWaterSettings, sensorLevelEvents, WaterBalance, WaterCalibration, waterCalibration, WaterEvent, waterLog, WaterSettings } from './AutoSwgBenchWater';
@@ -1129,7 +1129,7 @@ class AutoSwgBench {
         try {
             const main = this.mainVariant();
             const drift = this.readRows<any>(CYA_FILE).filter(r => r.kind === 'drift' && (!main || (r.id === main.id && r.v === main.version))) as BenchDriftRow[];
-            const misses = main ? this.readRows<BenchScoreRow>(SCORES_FILE)
+            const misses = main ? this.currentScores()
                 .filter(r => !r.replay && r.id === main.id && r.v === main.version && r.horizon === 'next' && r.mode === 'nowcast')
                 .map(r => ({ t: r.t, miss: r.miss, sunShare: r.sunShare })) : [];
             const advice = cyaAdvice(now, inp.cyaPathAt(now), inp.cyaAdds, drift, misses, localDate);
@@ -1307,7 +1307,11 @@ class AutoSwgBench {
     public scores(days: number): BenchScoreRow[] {
         const from = Date.now() - days * DAY_MS;
         const fell = this.fallbackOf();
-        return this.readRows<BenchScoreRow>(SCORES_FILE).filter(r => r.t >= from).sort((a, b) => a.t - b.t).map(r => fell(r) && !r.fallback ? Object.assign({}, r, { fallback: true }) : r);
+        return this.currentScores().filter(r => r.t >= from).sort((a, b) => a.t - b.t).map(r => fell(r) && !r.fallback ? Object.assign({}, r, { fallback: true }) : r);
+    }
+    // The score rows whose test is still in the FC history (see rowsWithTests): what the scoreboard, the score list and the advice read.
+    private currentScores(): BenchScoreRow[] {
+        return rowsWithTests(this.readRows<BenchScoreRow>(SCORES_FILE), archivedFcReadings().map(r => r.ts.getTime()).filter(t => isFinite(t)));
     }
     // The models whose newest live fit fell back to the 14-day plain average (too few intervals to fit).
     public fellBackNow(): Set<string> {
@@ -1401,7 +1405,7 @@ class AutoSwgBench {
     }
     private *scoreboardSteps(): Generator<void, any, void> {
         const s = this.getSettings();
-        const all = this.readRows<BenchScoreRow>(SCORES_FILE);
+        const all = this.currentScores();
         const now = Date.now();
         // flagged pairs (see scoreFlags) are judged with today's settings, the same way for live and every challenger; they stay in the rows but out of
         // the headline figures and the paired difference

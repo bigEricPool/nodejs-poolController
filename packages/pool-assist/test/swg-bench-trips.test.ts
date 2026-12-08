@@ -2,7 +2,7 @@
 // inside the window, never toward minIntervals) and scored apart on the trip view (controller/AutoSwgBenchModel.ts: fitVariant, isTripGap, tripSummary).
 import { describe, expect, it } from 'vitest';
 import {
-    BenchHour, BenchVariant, DAY_MS, DEFAULT_SCORING, fitVariant, HOUR_MS, Interval, isTripGap, normalizeScoring, ScoreFlag, scoreFlags, tripSummary
+    BenchHour, BenchVariant, DAY_MS, DEFAULT_SCORING, fitVariant, HOUR_MS, Interval, isTripGap, normalizeScoring, rowsWithTests, ScoreFlag, scoreFlags, tripSummary
 } from '../src/AutoSwgBenchModel';
 
 const T0 = Date.UTC(2026, 5, 1);
@@ -103,5 +103,14 @@ describe('trip gaps and the trip view', () => {
     it('has no figures with no fair trip', () => {
         const t = tripSummary([], S, () => []);
         expect(t).toEqual({ n: 0, nAll: 0, pairs: [] });
+    });
+});
+
+describe('score rows whose test is gone (rowsWithTests)', () => {
+    it('leaves out a row whose test was re-timed or deleted, and keeps rows older than the history or with no history', () => {
+        const tests = [day(10), day(12), day(14)];
+        const rows = [{ t: day(5) }, { t: day(10) }, { t: day(12) + 29000 }, { t: day(12) }, { t: day(13) }, { t: day(14) }, { t: day(20) }];
+        expect(rowsWithTests(rows, tests).map(r => r.t)).toEqual([day(5), day(10), day(12), day(14)]);
+        expect(rowsWithTests(rows, [])).toEqual(rows);
     });
 });

@@ -1113,6 +1113,17 @@ export function normalizeScoring(raw: any): ScoringSettings {
     s.minGapN = Math.round(s.minGapN);
     return s;
 }
+// The score rows whose test is still in the FC history (`testTimes`, ms). A row is scored at its test's exact time; a test re-timed or deleted later
+// (2026-12-05: the 17:19 test moved by 29 s after it was scored, and every model then had two scores for it) leaves its rows behind. Those rows are
+// left out; they stay in the file. A row older than the first test in the history, or any row when there is no history at all, is kept: the history
+// cannot say anything about it.
+export function rowsWithTests<T extends { t: number }>(rows: T[], testTimes: number[]): T[] {
+    if (!testTimes.length) return rows;
+    const at = new Set(testTimes);
+    let lo = Infinity;
+    for (const t of testTimes) if (t < lo) lo = t;
+    return rows.filter(r => at.has(r.t) || r.t < lo);
+}
 // Whether a gap of `days` is a trip under the scoring settings.
 export function isTripGap(days: number, s: ScoringSettings): boolean {
     return days > s.maxGapDays && days <= s.tripGapDays;

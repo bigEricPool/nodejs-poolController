@@ -494,6 +494,8 @@ describe('the scoreboard\'s trip view (2026-12-08)', () => {
         const row = (k: number, miss: number, replay?: boolean) => Object.assign({ t: times[k], id: v.id, v: v.version, horizon: 'next', mode: 'nowcast', t1: times[k - 1], f1: 9, test: 9 - miss, proj: 9, miss: miss,
             days: Math.round((times[k] - times[k - 1]) / DAY_MS * 100) / 100, gen: 20, cov: 1 }, replay ? { replay: true } : {});
         const rows = [row(1, -1), row(2, 0.2), row(3, -0.2), row(4, 6), row(5, 0.3), row(6, -0.3), row(4, 4, true)];
+        // the return test re-timed by 29 s after it was scored (2026-12-05): its old row is left out, not counted as a second trip
+        rows.push(Object.assign({}, row(4, 5.9), { t: times[4] + 29000 }));
         fs.writeFileSync(path.join(h.dataDir, 'autoSwgBenchScores.jsonl'), rows.map(x => JSON.stringify(x)).join('\n') + '\n');
         const b = autoSwgBench.scoreboard();
         expect(b.trips.map((g: any) => g.days)).toEqual([15]);
