@@ -90,7 +90,7 @@ export function normalizePumpPowerSettings(raw: any): PumpPowerSettings {
         }
         pumps.push({ pump: id, speeds: speeds });
     }
-    return { enabled: r.enabled === true || r.enabled === 'true', ratePerKwh: num(r.ratePerKwh, 0, 10, 0), keepDays: num(r.keepDays, 1, 2000, 400), pumps: pumps };
+    return { enabled: r.enabled === true || r.enabled === 'true', ratePerKwh: num(r.ratePerKwh, 0, 10, 0), keepDays: num(r.keepDays, 1, 2000, 800), pumps: pumps };
 }
 // Why a set of settings cannot be saved, or undefined when it can.
 export function pumpPowerSettingsError(c: PumpPowerSettings): string | undefined {
@@ -334,6 +334,17 @@ class PumpPower {
         this.speedNow = speeds;
         if (now - this.lastFlush >= FLUSH_MS) this.flush();
         if (now - this.lastPrune >= DAY_MS) { this.lastPrune = now; this.prune(now, c.keepDays); }
+    }
+    // The speed each tracked pump is at, as of the newest sample, and that speed's watts (0 when off or the speed has none), for the conditions log.
+    public speedsNow(): { [pump: string]: { id: number; watts: number } } {
+        const out: { [pump: string]: { id: number; watts: number } } = {};
+        for (const p of this.effective.pumps) {
+            const id = this.speedNow[p.pump];
+            if (typeof id !== 'number') continue;
+            const s = p.speeds.find(x => x.id === id);
+            out[p.pump] = { id: id, watts: id >= 0 && s ? s.watts : 0 };
+        }
+        return out;
     }
     // Adds what has been counted to the log. The normal write does not block; the one at exit has to.
     private flush(sync: boolean = false) {

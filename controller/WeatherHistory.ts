@@ -703,6 +703,13 @@ export class WeatherHistory {
         if (week.length) out.precip7Days = round(week.reduce((a, d) => a + d.precipTotal, 0), 2);
         return out;
     }
+    // Whether the newest read of the station worked, for the conditions log (cheap: no files read). Undefined while the weather log is off,
+    // not set up or has not run yet.
+    public fetchOk(cfg: any): boolean | undefined {
+        const s = normalizeWeatherSettings(cfg);
+        if (!s.enabled || !s.stationId || !s.apiKey || !this.status || !this.status.lastRunAt) return undefined;
+        return !this.status.lastError;
+    }
     public getStatus(cfg: any, now: number = Date.now()): WeatherStatus {
         const s = normalizeWeatherSettings(cfg);
         if (s.stationId) this.load(s);

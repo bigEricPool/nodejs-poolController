@@ -269,7 +269,8 @@ export interface BenchSources {
     pump: BenchPumpHour[];
     salt: { t: number; ppm: number }[];
     ph?: { t: number; v: number }[];           // PoolMath's pH tests
-    solarTemp?: { t: number; solar?: number; solarHi?: number; air?: number }[];   // njsPC's solar and air sensors, hourly (t the start of the hour)
+    // njsPC's solar array and air sensors, hourly (t the start of the hour); solarRunSec the seconds solar ran in the hour, where known
+    solarTemp?: { t: number; solar?: number; solarHi?: number; air?: number; solarRunSec?: number }[];
 }
 
 // One hour of inputs. `t` is the END of the hour (as the weather log keys its hours). Sunlight is W/m2, the hour's mean.
@@ -291,11 +292,12 @@ export interface BenchHour {
     wind?: number;
     dil?: number;           // the hour's concentration factor from the water balance (rain and added water below 1, evaporation above 1)
     ph?: number;            // the newest PoolMath pH test at or before the hour (held: nothing between tests is modelled, so no look-ahead)
-    solarT?: number;        // the solar temperature sensor (rooftop air by the collectors), the hour's mean and high, and the pool's own air sensor (shaded), F
+    solarT?: number;        // the solar temperature sensor (a black sensor beside the collectors), the hour's mean and high, and the pool's own air sensor (shaded), F
     solarTHi?: number;
     airLocal?: number;
     airFill?: number;       // no pool air reading: the station's air moved by the median difference of the hours with both (fillSensorGaps)
     solarFill?: number;     // a daylight hour with no solar sensor reading: the solar excess (F) estimated from the station's sun (fillSensorGaps)
+    solarRunSec?: number;   // the seconds solar ran in the hour, where known (for the coverage report; the array and air sensors are right either way)
 }
 
 // Liquid chlorine: ppm that `ml` of a `percent` solution adds to `gallons`.
@@ -400,10 +402,7 @@ export function* buildHourlyInputsSteps(src: BenchSources, from: number, to: num
     for (const x of src.pump || []) { const r = index.get(Math.floor(x.t / HOUR_MS) * HOUR_MS + HOUR_MS); if (r) r.pumpSec = (r.pumpSec || 0) + x.seconds; }
     for (const x of src.solarTemp || []) {
         const r = index.get(Math.floor(x.t / HOUR_MS) * HOUR_MS + HOUR_MS);
-        if (!r) continue;
-        if (typeof x.solar === 'number') r.solarT = x.solar;
-        if (typeof x.solarHi === 'number') r.solarTHi = x.solarHi;
-        if (typeof x.air === 'number') r.airLocal = x.air;
+        if (r) mergeSolarSensor(r, x);
     }
     yield;
     // the pH: the newest test at or before the middle of the hour
@@ -420,6 +419,16 @@ export function* buildHourlyInputsSteps(src: BenchSources, from: number, to: num
     }
     fillSensorGaps(rows);
     return rows;
+}
+
+// The array sensor is a black sensor beside the collectors, standing in for the array's temperature as if no water flowed through it, and the air
+// sensor is in the shade: both are right in every state (user, 2026-12-08), so they are taken as they are, solar running or not. The seconds solar
+// ran are kept for the coverage report.
+export function mergeSolarSensor(r: BenchHour, x: { solar?: number; solarHi?: number; air?: number; solarRunSec?: number }): void {
+    if (typeof x.solarRunSec === 'number') r.solarRunSec = x.solarRunSec;
+    if (typeof x.solar === 'number') r.solarT = x.solar;
+    if (typeof x.solarHi === 'number') r.solarTHi = x.solarHi;
+    if (typeof x.air === 'number') r.airLocal = x.air;
 }
 
 // 2026-12-08: njsPC kept the pool's air sensor only from 12-06, and the solar sensor before that only from the solar logs, which name it only while
@@ -452,8 +461,9 @@ export function fillSensorGaps(rows: BenchHour[]): void {
     }
 }
 
-// How much of a span the hourly inputs cover: the share of hours with sun, generation from the log, water temperature and pump time.
-export function inputCoverage(rows: BenchHour[], from: number, to: number): { hours: number; sun: number; genLog: number; genAny: number; temp: number; pump: number } {
+// How much of a span the hourly inputs cover: the share of hours with sun, generation from the log, water temperature and pump time, and of the
+// pool's own sensors the share read and the share filled (fillSensorGaps).
+export function inputCoverage(rows: BenchHour[], from: number, to: number): { hours: number; sun: number; genLog: number; genAny: number; temp: number; pump: number; solarReal: number; solarFill: number; airReal: number; airFill: number } {
     const sel = rows.filter(r => r.t > from && r.t <= to);
     const n = sel.length || 1;
     return {
@@ -462,8 +472,37 @@ export function inputCoverage(rows: BenchHour[], from: number, to: number): { ho
         genLog: sel.filter(r => r.genFrom === 'log').length / n,
         genAny: sel.filter(r => r.genFrom !== 'none').length / n,
         temp: sel.filter(r => typeof r.temp === 'number').length / n,
-        pump: sel.filter(r => typeof r.pumpSec === 'number').length / n
+        pump: sel.filter(r => typeof r.pumpSec === 'number').length / n,
+        solarReal: sel.filter(r => typeof r.solarT === 'number').length / n,
+        solarFill: sel.filter(r => typeof r.solarFill === 'number').length / n,
+        airReal: sel.filter(r => typeof r.airLocal === 'number').length / n,
+        airFill: sel.filter(r => typeof r.airFill === 'number').length / n
     };
+}
+// The same per day (local date of the hour's start), as counts of hours: what each input had, read or filled, and what it lacked. solarRan: the
+// hours solar ran at all; solarState: the hours where whether solar ran is known.
+export interface DayCoverage {
+    date: string; hours: number; sun: number; genLog: number; genAny: number; temp: number; pump: number;
+    solarReal: number; solarFill: number; solarMissing: number; solarRan: number; solarState: number; airReal: number; airFill: number; airMissing: number;
+}
+export function dailyCoverage(rows: BenchHour[], from: number, to: number, dateOf: (t: number) => string = t => new Date(t).toLocaleDateString('en-CA')): DayCoverage[] {
+    const days = new Map<string, DayCoverage>();
+    for (const r of rows) {
+        if (!(r.t > from && r.t <= to)) continue;
+        const date = dateOf(r.t - HOUR_MS);
+        let d = days.get(date);
+        if (!d) days.set(date, d = { date: date, hours: 0, sun: 0, genLog: 0, genAny: 0, temp: 0, pump: 0, solarReal: 0, solarFill: 0, solarMissing: 0, solarRan: 0, solarState: 0, airReal: 0, airFill: 0, airMissing: 0 });
+        d.hours++;
+        if (typeof r.sun === 'number') d.sun++;
+        if (r.genFrom === 'log') d.genLog++;
+        if (r.genFrom !== 'none') d.genAny++;
+        if (typeof r.temp === 'number') d.temp++;
+        if (typeof r.pumpSec === 'number') d.pump++;
+        if (typeof r.solarT === 'number') d.solarReal++; else if (typeof r.solarFill === 'number') d.solarFill++; else d.solarMissing++;
+        if (typeof r.solarRunSec === 'number') { d.solarState++; if (r.solarRunSec > 0) d.solarRan++; }
+        if (typeof r.airLocal === 'number') d.airReal++; else if (typeof r.airFill === 'number') d.airFill++; else d.airMissing++;
+    }
+    return Array.from(days.values()).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
 }
 
 // ---------------------------------------------------------------- readings and intervals

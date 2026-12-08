@@ -88,8 +88,10 @@ export interface ChlorinatorConfigSnapshot { id: number; cellLbsPerDay: number; 
 export interface WeatherHourIn { t: number; [k: string]: any; }
 export interface TempHourIn { t: number; v: number; }
 export interface PumpHourIn { t: number; seconds: number; }
-// The solar temperature sensor (rooftop air by the collectors) and the air temperature sensor, an hour: t its start, the means and the solar sensor's high, in F.
-export interface SensorHourIn { t: number; n?: number; solar?: number; solarHi?: number; air?: number; }
+// The solar array sensor (a black sensor beside the collectors, standing in for the array's temperature as if no water flowed through it) and the
+// air temperature sensor, an hour: t its start, the means and the array sensor's high, in F; both are right in every state. solarRunSec: the seconds
+// a solar heater ran in the hour, from the conditions log or the state changes rebuilt from the solar log; absent when not known.
+export interface SensorHourIn { t: number; n?: number; solar?: number; solarHi?: number; air?: number; solarRunSec?: number; }
 
 // A History panel source (controller/History.ts HistorySource shape).
 export interface PluginHistorySource { id: string; name: string; kinds(): any[]; series(kinds: string[], from: number, to: number): { [kind: string]: any[] }; }

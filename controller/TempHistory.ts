@@ -27,8 +27,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // sensor's own reading is recorded instead and marked as taken while off (the water standing in the pipes, not the pool's): a
 // chart shows it, but the average, the high and the low are of the readings taken while the body was on.
 //
-// For the week, month and year views each completed hour is also summarized in one row per body (see TempHour), kept for a
-// year in data/tempHistoryHourly.json. The rows are made from the minute readings, so the first ones cover the 24 hours
+// For the week, month and year views each completed hour is also summarized in one row per body (see TempHour), kept for two
+// years in data/tempHistoryHourly.json. The rows are made from the minute readings, so the first ones cover the 24 hours
 // already recorded when this was installed. That file is saved when a row is added (once an hour), without blocking, and
 // when the process exits.
 
@@ -40,7 +40,7 @@ const WINDOW_MS = 24 * 60 * 60 * 1000;
 const SAMPLE_MS = 60 * 1000;
 const SAVE_MS = 5 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
-const HOURS_KEPT_MS = 366 * 24 * HOUR_MS;
+const HOURS_KEPT_MS = 731 * 24 * HOUR_MS;      // two years: the water temperature is an input of the SWG Assist bench's models
 
 // t: when, v: the temperature shown, l: the live reading, kept only when it differs from v (the solar enhancements can show a reading
 // taken at the solar pump speed for a while; the live one is kept beside it so a chart can show both), p: what a solar check would
@@ -152,7 +152,7 @@ class TempHistory {
         const arr = (this.samples[bodyId] || []).filter(s => s.t >= from && s.t < before);
         return this.group(this.asRows(arr), t => Math.floor(t / HOUR_MS) * HOUR_MS);
     }
-    // Adds a row for each completed hour that has none yet, drops rows older than a year, and saves the rows when any were added.
+    // Adds a row for each completed hour that has none yet, drops rows older than two years, and saves the rows when any were added.
     private rollUp(bodyId: number, now: number) {
         const made = this.pendingHours(bodyId, Math.floor(now / HOUR_MS) * HOUR_MS);
         const rows = this.hourly[bodyId] || (this.hourly[bodyId] = []);

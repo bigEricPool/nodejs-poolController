@@ -50,12 +50,12 @@ import {
 } from './sources';
 import {
     BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, buildHourlyInputsSteps, chlorinePpm,
-    assignTags, CyaSource, EXACT_VARIANT, migrateLiveVariant, moveLiveScores, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, InputStarts, inputStarts,
+    assignTags, CyaSource, EXACT_VARIANT, migrateLiveVariant, moveLiveScores, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, dailyCoverage, InputStarts, inputStarts,
     Interval, intervalsFrom, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
     ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, swgPlanAt, plainPath, VARIANT_TAGS, warmSun
 } from './AutoSwgBenchModel';
 import { balanceFactor, gateSensorLevels, meanDepthInches, normalizeWaterSettings, sensorLevelEvents, WaterBalance, WaterCalibration, waterCalibration, WaterEvent, waterLog, WaterSettings } from './AutoSwgBenchWater';
-import { levelSource } from './sources';
+import { levelSource, sourcesAvailable } from './sources';
 import { forecastFor, waterTempBefore } from './AutoSwgBenchForecast';
 import {
     CyaAddition, CyaAdvice, cyaAdvice, CyaPath, cyaPath, CyaSettings, defaultRainK, DriftCheck, modelDrift, normalizeCyaSettings, pathSamples, pathVsTests, polygonArea,
@@ -1625,6 +1625,13 @@ class AutoSwgBench {
             if (this.waterCache.size > 8) this.waterCache.clear();
             this.waterCache.set(days, { hour: Math.floor(now / HOUR_MS), version: version, at: now, value: value });
         });
+    }
+    // What each hourly input had over the last `days`, day by day (dailyCoverage): read, filled or missing, and whether solar ran. A report only.
+    public async coverageReport(days: number = 30): Promise<any> {
+        days = Math.max(1, Math.min(400, Math.round(days) || 30));
+        const now = host().now();
+        const inp = await this.gatherInputsAsync(now - days * DAY_MS, now);
+        return { days: days, sources: sourcesAvailable(), total: inputCoverage(inp.rows, now - days * DAY_MS, now), byDay: dailyCoverage(inp.rows, now - days * DAY_MS, now) };
     }
     public async waterReportCached(days: number = 30): Promise<any> {
         const d = Math.max(3, Math.min(400, Math.floor(days) || 30));
