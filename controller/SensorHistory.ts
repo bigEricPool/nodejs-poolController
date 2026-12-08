@@ -406,3 +406,48 @@ export class SensorHistory {
     }
 }
 export const sensorHistory = new SensorHistory();
+
+// The air sensor's hourly record began 2026-12-06; the weather station's hours go back much further. stationAirFill gives every hour of
+// [from, to) (an hour with no line gets { t, n: 0 }) the station's air for the hour (airStation, F) and, where the pool's own air sensor has no
+// reading, a fill: the station's air moved by `offset`, the median of (pool air - station air) over the hours that have both (AIR_OFFSET_MIN_HOURS
+// at least, else 0), as the bench fills its gaps (fillSensorGaps in the plugin). A fill is an estimate, kept apart in airFill: `air` stays the
+// pool sensor's own reading or stays missing. Worked out when read, from the station's stored hours, so nothing is written over the log.
+// A station hour is keyed by its local hour (lt 'YYYY-MM-DDTHH...', the hour its readings span), the log's by the local hour its start falls in.
+export const AIR_OFFSET_MIN_HOURS = 24;
+export interface StationAirHour { t: number; lt: string; temp?: number; }
+export type AirFilledHour = SensorHour & { airStation?: number; airFill?: number };
+const localHourStart = (lt: string): number | undefined => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})/.exec(lt || '');
+    return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4]).getTime() : undefined;
+};
+export function stationAirFill(rows: SensorHour[], station: StationAirHour[], from: number, to: number): { hours: AirFilledHour[]; offset: number; offsetHours: number; filled: number } {
+    const byHour = new Map<number, number>();
+    for (const w of station) {
+        const h = localHourStart(w.lt);
+        if (typeof h === 'number' && usable(w.temp)) byHour.set(h, w.temp);
+    }
+    const byRow = new Map<number, SensorHour>();
+    for (const r of rows) byRow.set(r.t, r);
+    const diffs: number[] = [];
+    for (const r of rows) {
+        const w = byHour.get(r.t);
+        if (usable(r.air) && typeof w === 'number') diffs.push(r.air - w);
+    }
+    diffs.sort((a, b) => a - b);
+    const offset = diffs.length >= AIR_OFFSET_MIN_HOURS ? r2(diffs[Math.floor(diffs.length / 2)]) : 0;
+    const hours: AirFilledHour[] = [];
+    let filled = 0;
+    const first = Math.ceil(from / HOUR_MS) * HOUR_MS;
+    for (let t = first; t < to; t += HOUR_MS) {
+        const r = byRow.get(t), w = byHour.get(t);
+        if (!r && typeof w !== 'number') continue;
+        const x: AirFilledHour = r ? Object.assign({}, r) : { t: t, n: 0 };
+        if (typeof w === 'number') {
+            x.airStation = w;
+            if (!usable(x.air)) { x.airFill = r2(w + offset); filled++; }
+        }
+        hours.push(x);
+    }
+    return { hours: hours, offset: offset, offsetHours: diffs.length, filled: filled };
+}
+

@@ -73,7 +73,7 @@ export function armWeatherLog(delayMs: number = WEATHER_FIRST_DELAY_MS) {
     weatherTimer.unref();
 }
 import { initPoolAssistRoutes, poolAssistHost, setPoolAssistSources } from "../../../controller/plugins/PoolAssist";
-import { sensorHistory } from "../../../controller/SensorHistory";
+import { sensorHistory, stationAirFill } from "../../../controller/SensorHistory";
 import { rebuildConditionBackfill } from "../../../controller/ConditionSample";
 import { tempHistory } from "../../../controller/TempHistory";
 
@@ -1560,7 +1560,15 @@ export class StateRoute {
                 let days = parseFloat(req.query.days as string);
                 if (isNaN(days) || days <= 0 || days > 800) days = 2;
                 const now = Date.now();
-                return res.status(200).send({ days: days, hours: sensorHistory.hours(now - days * 86400000, now), current: sensorHistory.current() });
+                const from = now - days * 86400000, hours = sensorHistory.hours(from, now);
+                // fill=false: the log's lines as written. Otherwise every hour also carries the weather station's air (airStation) and, where the
+                // pool's air sensor has no reading, an estimate from it (airFill), kept apart from `air` (stationAirFill).
+                const cfg = config.getSection('weather');
+                if (req.query.fill === 'false' || !weatherHistory.getStatus(cfg).stationId) return res.status(200).send({ days: days, hours: hours, current: sensorHistory.current() });
+                const toF = (x: number) => cfg.units === 'm' ? x * 9 / 5 + 32 : x;
+                const station = weatherHistory.hours(cfg, from - 86400000, now).map(w => ({ t: w.t, lt: w.lt, temp: typeof w.temp === 'number' ? toF(w.temp) : undefined }));
+                const f = stationAirFill(hours, station, from, now);
+                return res.status(200).send({ days: days, hours: f.hours, current: sensorHistory.current(), airFill: { source: 'station', stationId: weatherHistory.getStatus(cfg).stationId, offset: f.offset, offsetHours: f.offsetHours, filled: f.filled } });
             }
             catch (err) { next(err); }
         });
