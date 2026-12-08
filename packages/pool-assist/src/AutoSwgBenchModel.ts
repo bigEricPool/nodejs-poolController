@@ -607,7 +607,9 @@ export interface BenchVariant {
     dilution?: boolean;         // any kind: FC follows the water balance (rain and added water dilute it, evaporation concentrates it, see
                                 // AutoSwgBenchWater.ts), a known loss taken out before fitting and added to the projection; nothing about it is fitted
     steadyFc?: boolean;         // plain and model: the steady burn is per ppm of FC (b x FC a day) instead of a flat b a day; a plain variant's average
-                                // is then the consumption over the FC-days of its window (plainRate), and the projection follows FC hour by hour
+                                // is then the consumption over the FC-days of its window (plainRate), and the projection follows FC hour by hour.
+                                // copy: SWG Assist's burn average divided by the mean FC of its window (windowFc) and burned per ppm of FC hour by
+                                // hour (livePath fcRef); everything else is SWG Assist's own calculation. A bench test: it cannot drive SWG Assist
 }
 
 // SWG Assist's own projection, exactly as it logged it (its projected FC points and the numbers of its calculation): the exact model. Model a
@@ -644,6 +646,9 @@ export const DEFAULT_VARIANTS: BenchVariant[] = [
     { id: 'plain14-fc', version: 1, kind: 'plain', windowDays: 14, steadyFc: true, label: '14-day average per ppm of FC (the burn rises with FC)' },
     { id: 'plain14-fc-dil', version: 1, kind: 'plain', windowDays: 14, steadyFc: true, dilution: true, label: '14-day average per ppm of FC plus the water balance' },
     { id: 'sun-cya-30-fcsteady', version: 1, kind: 'model', sun: 'pool', fcTerm: 'fcCya', fitDays: 30, ridge: 0.5, fcPath: 'model', cya: 'path', steadyFc: true, label: 'Pool sun x FC/CYA plus a steady burn per ppm of FC, 30-day fit' },
+    // 2026-12-08: model a's replay misses ran with the FC it started from (correlation -0.50 between the start FC and the miss a day over 76 tests):
+    // its one burn rate is too high at low FC and too low at high FC. The same calculation with its burn per ppm of FC, as a bench test.
+    { id: 'live-fc', version: 1, kind: 'copy', steadyFc: true, label: 'SWG Assist\'s own calculation with its burn per ppm of FC (a bench test)' },
     // 2026-11-22: SWG Assist's own projection as a model of its own, a step toward choosing the model SWG Assist uses
     { id: EXACT_VARIANT, version: 1, kind: 'live', label: 'SWG Assist\'s projection as it ran (the built-in calculation or the active model in use at each check)' },
 ];
@@ -677,7 +682,7 @@ export function shortNameOf(v: BenchVariant, liveDays: number = 14): string {
     if (v.short) return v.short;
     const water = v.dilution ? ' +water' : '';
     if (v.kind === 'live') return 'SWG Assist' + water;
-    if (v.kind === 'copy') return `day-weighted avg${water} ${liveDays}d`;
+    if (v.kind === 'copy') return `day-weighted ${v.steadyFc ? 'per-FC ' : ''}avg${water} ${liveDays}d`;
     if (v.kind === 'plain') return `${v.steadyFc ? 'per-FC' : 'flat'} avg${water} ${v.windowDays || 14}d`;
     const sun: { [k: string]: string } = { pool: 'sun', station: 'station sun', poolHourHigh: 'hour-high sun', clearPool: 'clear-sky sun', solarTemp: 'solar', none: 'no sun' };
     let s = sun[v.sun || 'pool'] || String(v.sun);
@@ -764,7 +769,9 @@ export function recentClearness(rows: BenchHour[], asOf: number, days: number = 
 // n: the ordinary intervals fitted; nLong: the long ones (trip-length gaps, see fitVariant) fitted as well
 export interface Fit { a: number; b: number; n: number; nLong?: number; c?: number; b2?: number; b3?: number; fallback?: 'plain14'; plainRate?: number; w?: number; avgDil?: number;
     // the copy (model a): SWG Assist's own FC at the check and the test it projected from
-    fcNow?: number; from?: number; }
+    fcNow?: number; from?: number;
+    // the per-FC copy (steadyFc): the mean FC of SWG Assist's burn window, its burn average is divided by (windowFc)
+    fcRef?: number; }
 // The pH the pH term is taken around: an hour with no pH test before it counts as this (no effect).
 export const PH_REF = 7.8;
 // The pH term of a span: the sum over its hours (ending in (t1, t2]) of (pH - PH_REF) / 24, so b3 reads as ppm a day per pH unit. `phOf` gives an
@@ -880,6 +887,20 @@ export function plainRate(intervals: Interval[], asOf: number, windowDays: numbe
     for (let k = j; k < known.length; k++) { c += consumption(known[k]) - (netOf ? netOf(known[k]) : 0); fd += fcDays(known[k]); }
     if (perFc) return fd > 0 ? c / fd : undefined;
     return c / span;
+}
+// The mean FC over the same window as plainRate (its FC-days over its days): the FC a flat burn average of that window was burned at. The per-FC
+// copy of SWG Assist's calculation divides its burn by this (livePath fcRef). Undefined with no interval or an FC of 0.
+export function windowFc(intervals: Interval[], asOf: number, windowDays: number): number | undefined {
+    const known = intervals.filter(iv => iv.t2 <= asOf);
+    if (!known.length) return undefined;
+    const last = known[known.length - 1].t2;
+    let j = known.length - 1;
+    while (j > 0 && known[j].t1 > last - windowDays * DAY_MS) j--;
+    const span = (last - known[j].t1) / DAY_MS;
+    if (!(span > 0)) return undefined;
+    let fd = 0;
+    for (let k = j; k < known.length; k++) fd += fcDays(known[k]);
+    return fd > 0 ? fd / span : undefined;
 }
 
 // Fits a model variant as of `asOf` on the intervals that lie within its last fitDays days (FC linear between the two readings of each).

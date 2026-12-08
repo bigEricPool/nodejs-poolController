@@ -52,7 +52,7 @@ import {
     BenchGeometry, BenchHour, BenchPumpHour, BenchSources, BenchTempHour, BenchVariant, BenchWeatherHour, buildHourlyInputs, buildHourlyInputsSteps, chlorinePpm,
     assignTags, CyaSource, EXACT_VARIANT, migrateLiveVariant, moveLiveScores, CyaTest, cyaFor, DAY_MS, DEFAULT_VARIANTS, FcReading, Fit, fitVariant, gapDays, generationBetween, HOUR_MS, inputCoverage, dailyCoverage, InputStarts, inputStarts,
     Interval, intervalsFrom, isTripGap, rowsWithTests, tripSummary, normalizeGeometry, normalizeScoring, pairedDifference, plainRate, poundsToPpm, projectLoss, recentClearness, ScoreFlag, scoreFlags,
-    ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, swgPlanAt, plainPath, plainLoss, VARIANT_TAGS, warmSun
+    ScoringSettings, scoreSummary, shortNameOf, spanCoverage, syncLiveRows, dilutionLoss, intervalDilution, extendRows, swgPlanAt, plainPath, plainLoss, VARIANT_TAGS, warmSun, windowFc
 } from './AutoSwgBenchModel';
 import { balanceFactor, gateSensorLevels, meanDepthInches, normalizeWaterSettings, sensorLevelEvents, WaterBalance, WaterCalibration, waterCalibration, WaterEvent, waterLog, WaterSettings } from './AutoSwgBenchWater';
 import { levelSource, sourcesAvailable } from './sources';
@@ -203,7 +203,7 @@ export function normalizeVariant(raw: any): BenchVariant | undefined {
         if (raw.ph === true) v.ph = true;
     }
     if (raw.dilution === true) v.dilution = true;
-    if ((kind === 'plain' || kind === 'model') && raw.steadyFc === true) v.steadyFc = true;
+    if ((kind === 'plain' || kind === 'model' || kind === 'copy') && raw.steadyFc === true) v.steadyFc = true;
     return v;
 }
 
@@ -640,6 +640,15 @@ class AutoSwgBench {
             const r = proj ? await proj(t) : undefined;
             if (!r) return undefined;
             row.fit = { a: 0, b: round(r.burn, 3), n: 0, w: r.weight, avgDil: round(this.avgDilution(inp, t), 3), fcNow: r.fc, from: r.reading.t };
+            if (v.steadyFc) {
+                // the per-FC copy: the same calculation, its FC now moved by what the burn per ppm of FC changes since the test
+                const ref = this.copyFcRef(inp, r.reading.t);
+                if (typeof ref !== 'number') return undefined;
+                row.fit.fcRef = round(ref, 3);
+                const d = this.copyFcDelta(inp, r.burn, r.weight, ref, r.reading.t, r.reading.fc, t);
+                if (typeof d !== 'number') return undefined;
+                row.fit.fcNow = round(Math.max(0, r.fc + d), 3);
+            }
             return row;
         }
         const fit = fitVariant(v, inp.intervals, inp.rows, inp.cyaSrc, t, inp.skipFitTrips, this.getSettings().scoring.maxGapDays);
@@ -667,7 +676,14 @@ class AutoSwgBench {
                     // what SWG Assist's own calculation expected a minute before the test, knowing the tests up to the start (as its projection log does)
                     const proj = this.projectorFor(inp);
                     const p = proj ? await proj(test.t - 60000, start.t + 1000) : undefined;
-                    loss = p && p.reading.t === start.t ? start.fc + gen - (p.fc + (v.dilution ? this.liveDilutionAdj(inp, start.t, start.fc, test.t) : 0)) : undefined;
+                    let fcEnd = p && p.reading.t === start.t ? p.fc : undefined;
+                    if (p && typeof fcEnd === 'number' && v.steadyFc) {
+                        // the per-FC copy: what SWG Assist's calculation expected, moved by what the burn per ppm of FC changes over the gap
+                        const ref = this.copyFcRef(inp, start.t);
+                        const d = typeof ref === 'number' ? this.copyFcDelta(inp, p.burn, p.weight, ref, start.t, start.fc, test.t) : undefined;
+                        fcEnd = typeof d === 'number' ? Math.max(0, fcEnd + d) : undefined;
+                    }
+                    loss = typeof fcEnd === 'number' ? start.fc + gen - (fcEnd + (v.dilution ? this.liveDilutionAdj(inp, start.t, start.fc, test.t) : 0)) : undefined;
                 }
                 else if (mode === 'forecast') {
                     const f = this.forecastAt(inp, fit);
@@ -773,6 +789,7 @@ class AutoSwgBench {
         const v = s.variants.find(x => x.id === variant && !x.retired);
         if (!v) return { unavailable: `the bench has no model ${variant} (or it is retired)` };
         if (v.kind === 'live') return { unavailable: `${variant} is SWG Assist's own projection, so it cannot stand in for it` };
+        if (v.kind === 'copy' && v.steadyFc) return { unavailable: `${variant} is a bench test of SWG Assist's calculation with its burn per ppm of FC; it cannot drive SWG Assist` };
         let failed: string | undefined;
         await this.enqueue(`estimate ${v.id}`, async () => { failed = await this.runCheck(asOf, { only: [v.id] }); });
         if (!this.estimated || Math.abs(asOf - this.estimated.at) >= ESTIMATE_COVERS_MS) this.estimated = { at: asOf, ids: new Set<string>() };
@@ -885,6 +902,7 @@ class AutoSwgBench {
         if (!start) return { unavailable: `the test ${variant}'s run started from is not in the inputs` };
         const at = want.filter(t => t >= start.t);
         const out: { t: number; fc: number }[] = [];
+        if (v.kind === 'copy' && v.steadyFc) return { unavailable: `${variant} is a bench test; it cannot drive SWG Assist` };
         if (v.kind === 'copy') {
             const proj = this.projectorFor(inp);
             if (!proj) return { unavailable: 'SWG Assist\'s calculation is not set up yet' };
@@ -941,7 +959,23 @@ class AutoSwgBench {
         dilAt: (i: number) => number | undefined, trace: (t: number, fc: number) => void): number | undefined {
         const ctx = this.copyCtx(inp);
         if (!ctx || typeof fit.w !== 'number') return undefined;
-        return livePath(rows, ctx.dm, fit.b, fit.w, t1 < t2 ? ctx.adds : [], t1, f1, t2, v.dilution ? dilAt : undefined, fit.avgDil || 0, trace);
+        if (v.steadyFc && typeof fit.fcRef !== 'number') return undefined;
+        return livePath(rows, ctx.dm, fit.b, fit.w, t1 < t2 ? ctx.adds : [], t1, f1, t2, v.dilution ? dilAt : undefined, fit.avgDil || 0, trace, v.steadyFc ? fit.fcRef : undefined);
+    }
+    // The per-FC copy's reference FC as of a test at t1: the mean FC of SWG Assist's burn window (its windowDays) over the intervals known by then.
+    private copyFcRef(inp: ReturnType<AutoSwgBench['gatherInputs']>, t1: number): number | undefined {
+        return windowFc(inp.intervals, t1 + 1000, liveWindowDays());
+    }
+    // What the burn per ppm of FC changes in SWG Assist's own line from (t1, f1) to t2: SWG Assist's rule (livePath) with its burn and weight, per
+    // ppm of FC (fcRef), less the same with its flat burn. Added to the calculation's own FC, so all else stays its own. Undefined without the location.
+    private copyFcDelta(inp: ReturnType<AutoSwgBench['gatherInputs']>, burn: number, weight: number, fcRef: number, t1: number, f1: number, t2: number): number | undefined {
+        const ctx = this.copyCtx(inp);
+        if (!ctx) return undefined;
+        if (!(t2 > t1)) return 0;
+        const none = () => undefined;
+        const perFc = livePath(inp.rows, ctx.dm, burn, weight, ctx.adds, t1, f1, t2, undefined, 0, none, fcRef);
+        const flat = livePath(inp.rows, ctx.dm, burn, weight, ctx.adds, t1, f1, t2, undefined, 0, none);
+        return perFc - flat;
     }
     // SWG Assist's own line at `now` (the exact model): the run in force as SWG Assist logged it (the test it started from, its apply and its
     // hourly points up to now), then ahead by SWG Assist's own rule (livePath) with that calculation's numbers, its burn average and its weight.
@@ -1021,7 +1055,9 @@ class AutoSwgBench {
                 pts.push([now, Math.round(fcNow * 100) / 100]);
                 this.copyPath(v, inp, rows, f, now, fcNow, ahead, dilAhead, trace);
                 // b24: the calculation's own burn, what range control uses (with the water balance, the line's)
-                if (!v.dilution) { out.push({ t: now, kind: 'run', run: now, id: v.id, v: v.version, from: last.t, wx: fhours ? 'saved' : 'clearness', b24: Math.round(f.b * 100) / 100, points: pts }); continue; }
+                // (the per-FC copy: its burn at the FC now)
+                const b24 = v.steadyFc && typeof f.fcRef === 'number' ? f.b * fcNow / f.fcRef : f.b;
+                if (!v.dilution) { out.push({ t: now, kind: 'run', run: now, id: v.id, v: v.version, from: last.t, wx: fhours ? 'saved' : 'clearness', b24: Math.round(b24 * 100) / 100, points: pts }); continue; }
             }
             else if (v.kind === 'plain' || fr.fit.fallback) {
                 const rate = fr.fit.b;

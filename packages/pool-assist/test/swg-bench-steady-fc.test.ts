@@ -4,8 +4,9 @@
 import { describe, expect, it } from 'vitest';
 import {
     BenchHour, BenchVariant, DAY_MS, DEFAULT_VARIANTS, fcDays, fitVariant, HOUR_MS, Interval, plainLoss, plainPath, plainRate, projectLoss, replayVariant,
-    shortNameOf
+    shortNameOf, windowFc
 } from '../src/AutoSwgBenchModel';
+import { DayModel, livePath } from '../src/AutoSwgBenchSim';
 import { normalizeVariant } from '../src/AutoSwgBench';
 import { changeText } from '../src/AutoSwgBenchCompare';
 
@@ -120,20 +121,66 @@ describe('flat variants are unchanged', () => {
 });
 
 describe('settings and names', () => {
-    it('the defaults carry the three per-FC variants', () => {
+    it('the defaults carry the four per-FC variants, the last SWG Assist\'s calculation per ppm of FC', () => {
         const ids = DEFAULT_VARIANTS.filter(v => v.steadyFc).map(v => v.id);
-        expect(ids).toEqual(['plain14-fc', 'plain14-fc-dil', 'sun-cya-30-fcsteady']);
+        expect(ids).toEqual(['plain14-fc', 'plain14-fc-dil', 'sun-cya-30-fcsteady', 'live-fc']);
+        expect(DEFAULT_VARIANTS.find(v => v.id === 'live-fc')!.kind).toBe('copy');
     });
-    it('normalizeVariant keeps steadyFc on plain and model variants only', () => {
+    it('normalizeVariant keeps steadyFc on plain, model and copy variants only', () => {
         expect(normalizeVariant({ id: 'a', kind: 'plain', steadyFc: true })!.steadyFc).toBe(true);
         expect(normalizeVariant({ id: 'b', kind: 'model', steadyFc: true })!.steadyFc).toBe(true);
-        expect(normalizeVariant({ id: 'c', kind: 'copy', steadyFc: true })!.steadyFc).toBeUndefined();
+        expect(normalizeVariant({ id: 'c', kind: 'copy', steadyFc: true })!.steadyFc).toBe(true);
+        expect(normalizeVariant({ id: 'e', kind: 'live', steadyFc: true })!.steadyFc).toBeUndefined();
         expect(normalizeVariant({ id: 'd', kind: 'plain', steadyFc: 'yes' })!.steadyFc).toBeUndefined();
     });
     it('names say per-FC', () => {
         expect(shortNameOf(plainFc)).toBe('per-FC avg 14d');
         expect(shortNameOf(plainFlat)).toBe('flat avg 14d');
         expect(shortNameOf(modelFc)).toBe('sun x FC/CYA +b x FC 30d');
+        expect(shortNameOf({ id: 'live-fc', version: 1, kind: 'copy', steadyFc: true }, 14)).toBe('day-weighted per-FC avg 14d');
+        expect(shortNameOf({ id: 'live', version: 2, kind: 'copy' }, 14)).toBe('day-weighted avg 14d');
         expect(changeText('steadyFc', false, true)).toBe('a steady burn per ppm of FC instead of a flat one');
+    });
+});
+
+// Model a per ppm of FC (live-fc): SWG Assist's rule (livePath) with its burn average divided by the mean FC of its window (windowFc).
+describe('SWG Assist\'s calculation per ppm of FC', () => {
+    // sunrise 06:00, sunset 18:00 (local minutes); the day equivalents weight day and night hours as SWG Assist does
+    const dm = new DayModel(360, 1080, 360);
+    const allDay = () => dm;
+    const still = (n: number): BenchHour[] => Array.from({ length: n }, (_, i) => ({ t: T0 + (i + 1) * HOUR_MS, gen: 0, genFrom: 'log', frac: 1, clear: 0, sun: 0, rain: 0 }));
+    const none = () => {};
+
+    it('windowFc is the mean FC over the same window as plainRate', () => {
+        const ivs: Interval[] = [{ t1: day(0), f1: 8, t2: day(2), f2: 10, gen: 0 }, { t1: day(2), f1: 10, t2: day(4), f2: 12, gen: 0 }];
+        expect(windowFc(ivs, day(4), 14)).toBeCloseTo((18 + 22) / 4, 9);
+        // only the intervals known by asOf
+        expect(windowFc(ivs, day(3), 14)).toBeCloseTo(9, 9);
+        expect(windowFc([], day(4), 14)).toBeUndefined();
+    });
+    it('at the reference FC an hour burns the flat average; at twice the reference, twice that', () => {
+        const rows = still(1);
+        const flat = livePath(rows, allDay, 2.4, 1, [], T0, 10, T0 + HOUR_MS, undefined, 0, none);
+        const atRef = livePath(rows, allDay, 2.4, 1, [], T0, 10, T0 + HOUR_MS, undefined, 0, none, 10);
+        const twice = livePath(rows, allDay, 2.4, 1, [], T0, 10, T0 + HOUR_MS, undefined, 0, none, 5);
+        expect(10 - flat).toBeCloseTo(2.4 * dm.dayEq(T0, T0 + HOUR_MS), 9);
+        expect(atRef).toBeCloseTo(flat, 9);
+        expect(10 - twice).toBeCloseTo(2 * (10 - flat), 9);
+    });
+    it('over days the per-FC burn falls with FC, so it ends above the flat line and never below 0', () => {
+        const rows = still(10 * 24);
+        const flat = livePath(rows, allDay, 0.8, 1, [], T0, 10, T0 + 10 * DAY_MS, undefined, 0, none);
+        const perFc = livePath(rows, allDay, 0.8, 1, [], T0, 10, T0 + 10 * DAY_MS, undefined, 0, none, 10);
+        const eq = dm.dayEq(T0, T0 + 10 * DAY_MS);
+        expect(flat).toBeCloseTo(10 - 0.8 * eq, 6);
+        // burn 0.08 per ppm a day equivalent: close to 10 x exp(-0.08 x eq), hour by hour
+        expect(perFc).toBeGreaterThan(flat);
+        expect(perFc).toBeCloseTo(10 * Math.exp(-0.08 * eq), 1);
+    });
+    it('without fcRef (or with 0) livePath is unchanged', () => {
+        const rows = still(48);
+        const a = livePath(rows, allDay, 1, 0.7, [], T0, 8, T0 + 2 * DAY_MS, undefined, 0, none);
+        expect(a).toBeCloseTo(8 - 0.7 * dm.dayEq(T0, T0 + 2 * DAY_MS), 9);
+        expect(livePath(rows, allDay, 1, 0.7, [], T0, 8, T0 + 2 * DAY_MS, undefined, 0, none, 0)).toBeCloseTo(a, 12);
     });
 });

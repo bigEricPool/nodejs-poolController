@@ -110,7 +110,7 @@ export function sameTests(series: CompareSeries[], mainId: string | undefined, m
 // that apply to its kind.
 function settingsOf(v: BenchVariant): { [k: string]: any } {
     const s: { [k: string]: any } = { kind: v.kind, dilution: v.dilution === true };
-    if (v.kind === 'plain' || v.kind === 'model') s.steadyFc = v.steadyFc === true;
+    if (v.kind === 'plain' || v.kind === 'model' || v.kind === 'copy') s.steadyFc = v.steadyFc === true;
     if (v.kind === 'plain') s.windowDays = v.windowDays ?? 14;
     if (v.kind === 'model') Object.assign(s, {
         sun: v.sun ?? 'pool', fcTerm: v.fcTerm ?? 'fcCya', fitDays: v.fitDays ?? 30, ridge: v.ridge ?? 0.5, fcPath: v.fcPath ?? 'model', cya: v.cya ?? 'held',

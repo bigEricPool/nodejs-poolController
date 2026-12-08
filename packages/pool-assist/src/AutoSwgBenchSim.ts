@@ -189,8 +189,11 @@ export function dayModels(lat: number, lon: number): (t: number) => DayModel {
 // moved on by `weight` x (the cell's chlorine less `avg`, the burn average of liveProjection, per daylight-weighted day), and the liquid chlorine at
 // full weight. The chlorine is the hourly rows' (the cell's logged output; ahead of now the rows carry the last day's on), not % x run window.
 // With `dilAt` (the water balance) an hour's dilution is taken off and `avgDil`, the dilution a day the burn average already holds, given back.
+// With `fcRef` (the bench's per-FC copy, steadyFc) the burn average is per ppm of FC: each hour burns avg x FC / fcRef, fcRef the mean FC of the
+// window the average came from, so at that FC the burn is the average's and it rises and falls with FC.
 export function livePath(rows: BenchHour[], dayModelAt: (t: number) => DayModel, avg: number, weight: number, adds: { t: number; ppm: number }[], t1: number, f1: number, t2: number,
-    dilAt: ((i: number) => number | undefined) | undefined, avgDil: number, trace: (t: number, fc: number) => void): number {
+    dilAt: ((i: number) => number | undefined) | undefined, avgDil: number, trace: (t: number, fc: number) => void, fcRef?: number): number {
+    const perFc = typeof fcRef === 'number' && fcRef > 0;
     let fc = f1;
     for (let i = firstRowAfter(rows, t1); i < rows.length && rows[i].t - HOUR_MS < t2; i++) {
         const r = rows[i];
@@ -199,7 +202,8 @@ export function livePath(rows: BenchHour[], dayModelAt: (t: number) => DayModel,
         if (!(part > 0)) continue;
         const liquid = adds.reduce((s, x) => s + (x.t > a && x.t <= b ? x.ppm : 0), 0);
         const cell = Math.max(0, r.gen * part - liquid);
-        let step = weight * (cell - avg * dayModelAt(a).dayEq(a, b)) + liquid;
+        const burn = perFc ? avg * Math.max(0, fc) / (fcRef as number) : avg;
+        let step = weight * (cell - burn * dayModelAt(a).dayEq(a, b)) + liquid;
         if (dilAt) { const d = dilAt(i); if (typeof d === 'number') step -= Math.max(0, fc) * (1 - d) * part; step += avgDil * part / 24; }
         fc = Math.max(0, fc + step);
         trace(b, fc);
