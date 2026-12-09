@@ -38,7 +38,8 @@ import { firstChlorinatorId } from '../ChlorinatorLogService';
 import { cellUsageSince, cycleConduction, mergeSwgEntries, pctAtFromHours } from '../ChlorinatorUsage';
 import { bandDecision } from '../SwgAssistBand';
 import { saltHistory } from '../AutoSwgSaltHistory';
-import type { FcProjection, HostApi, ProjectionPoint, PumpHourIn, SensorHourIn, SwgAssistProjectorFn, TempHourIn, WeatherHourIn } from './HostApi';
+import type { CleanTestsFn, ConditionsEventIn, ConditionsHourIn, FcProjection, HostApi, ProjectionPoint, PumpHourIn, SensorHourIn, SwgAssistProjectorFn, TempHourIn, WeatherHourIn } from './HostApi';
+import { conditionsLineVersion, sensorHistory } from '../SensorHistory';
 import { PluginHost } from './PluginHost';
 import { capabilities, CapabilityRegistry } from './Registry';
 
@@ -47,11 +48,19 @@ export const POOL_ASSIST = 'pool-assist';
 // The three hourly sources web/services/state/State.ts registers at start-up (weather log, water temperature, pump hours).
 const sources: { weatherHours?: (a: number, b: number) => WeatherHourIn[]; waterTempHours?: (a: number, b: number) => TempHourIn[]; pumpHours?: (a: number, b: number) => PumpHourIn[]; sensorHours?: (a: number, b: number) => SensorHourIn[];
     swgAssistProjector?: () => SwgAssistProjectorFn;          // and SWG Assist's own calculation as of a past moment (State.ts swgAssistProjector)
+    cleanTests?: CleanTestsFn;                               // SWG Assist's cleaned tests as known at a moment (State.ts swgAssistCleanTests)
     // the level sensor (controller/modbusSensors, set in app.ts): why it cannot be used (or true), one value a day, the hourly medians
     levelReady?: () => true | string; levelDaily?: (from: number, to: number) => any[]; levelHours?: (from: number, to: number) => any[] } = {};
 export function setPoolAssistSources(s: typeof sources) { Object.assign(sources, s); }
 
 const num = (x: any) => typeof x === 'number' && isFinite(x) ? x : undefined;
+// The conditions log for the plugin (host API 1.3): each line as written, copied, with v (1 for a line from before v).
+export function conditionsHours(from: number, to: number): ConditionsHourIn[] {
+    return sensorHistory.hours(from, to).map(r => Object.assign({}, r, { v: conditionsLineVersion(r) }) as ConditionsHourIn);
+}
+export function conditionsEvents(from: number, to: number, withBackfill: boolean = true): ConditionsEventIn[] {
+    return sensorHistory.events(from, to, withBackfill !== false).map(e => Object.assign({}, e, { v: conditionsLineVersion(e) }) as ConditionsEventIn);
+}
 const bool = (x: any) => typeof x === 'boolean' ? x : undefined;
 
 // What the plugin may read of njsPC, and the functions it shares with SWG Assist (design F9-F11). Config is a fresh snapshot at each call.
@@ -96,10 +105,13 @@ export function poolAssistNjs(): Pick<HostApi, 'config' | 'data' | 'shared'> {
             weatherHours: sources.weatherHours,
             waterTempHours: sources.waterTempHours,
             pumpHours: sources.pumpHours,
-            sensorHours: sources.sensorHours
+            sensorHours: sources.sensorHours,
+            conditionsHours: (from: number, to: number) => conditionsHours(from, to),
+            conditionsEvents: (from: number, to: number, withBackfill?: boolean) => conditionsEvents(from, to, withBackfill)
         },
         shared: { cellUsageSince: cellUsageSince, cycleConduction: cycleConduction, pctAtFromHours: pctAtFromHours, mergeSwgEntries: mergeSwgEntries, bandDecision: bandDecision,
-            swgAssistProjector: () => sources.swgAssistProjector ? sources.swgAssistProjector() : undefined }
+            swgAssistProjector: () => sources.swgAssistProjector ? sources.swgAssistProjector() : undefined,
+            cleanTests: (asOf: number) => sources.cleanTests ? sources.cleanTests(asOf) : Promise.resolve(undefined) }
     };
 }
 

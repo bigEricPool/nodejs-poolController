@@ -160,3 +160,39 @@ describe('the check with an active model', () => {
         expect(asked).toBe(false);
     }, 60000);
 });
+// FC model contract 1.4: a model may give its generation and trust beside its numbers. SWG Assist logs them with the check and uses neither.
+describe('the generation and trust a model gives (contract 1.4)', () => {
+    const T = Date.UTC(2026, 10, 20, 15);
+    const b = { lastFcMs: T - DAY, fcNow: 8, burnPerDay: 2 };
+    const est = (o: any = {}) => Object.assign({ run: T, fromReading: { t: T - DAY, fc: 8.5 }, fcNow: 7.8, burnPerDay: 2.3, horizonHours: 72, basis: 'sun v3', version: 3 }, o);
+    const generation = { ppmPerHourAtFull: 0.55, outputFactor: 0.9, fitFrom: T - 60 * DAY, n: 14 };
+    const trust = { version: 2, bins: [{ ageDays: [0, 1], n: 20, q50: 0.4, q90: 1.1, sigma: 0.7 }, { ageDays: [1, 2], n: 3, q50: 0.6, q90: 1.6, sigma: 1.0 }], bias: -0.1, scoredFrom: T - 90 * DAY };
+    it('passes them on for the log, numbers only, and leaves them out when a model gives none or gives them malformed', async () => {
+        const c = await chooseEstimate(['model.fc.bench:sun'], T, b, reg(async () => est({ generation: generation, trust: trust })));
+        expect(c.generation).toEqual(generation);
+        expect(c.trust).toEqual(trust);
+        const none = await chooseEstimate(['model.fc.bench:sun'], T, b, reg(async () => est()));
+        expect(none.input!.fcNow).toBe(7.8);
+        expect('generation' in none || 'trust' in none).toBe(false);
+        const bad = await chooseEstimate(['model.fc.bench:sun'], T, b, reg(async () => est({ generation: { ppmPerHourAtFull: 'x' }, trust: { bins: [{ ageDays: [0], n: 1 }] } })));
+        expect(bad.input!.fcNow).toBe(7.8);
+        expect(bad.generation).toBeUndefined();
+        expect(bad.trust).toBeUndefined();
+    });
+    it('the check logs them in control and works out everything else as without them', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date());
+        const choice = (bn: any, extra: any = {}): EstimateChoice => Object.assign({
+            model: 'model.fc.bench:sun', basis: 'sun v3', version: 3, skipped: [],
+            input: { run: Date.now(), fromReading: { t: lastFc.ts.getTime(), fc: lastFc.value }, fcNow: bn.fcNow - 0.5, burnPerDay: bn.burnPerDay + 0.3, horizonHours: 72, basis: 'sun v3' }
+        }, extra);
+        const plain = await computeRecommendation(Object.assign({}, bandParams, { estimator: async (bn: any) => choice(bn) }), HTML, [], undefined, archive);
+        const logged = await computeRecommendation(Object.assign({}, bandParams, { estimator: async (bn: any) => choice(bn, { generation: generation, trust: trust }) }), HTML, [], undefined, archive);
+        vi.useRealTimers();
+        expect(logged.control!.generation).toEqual(generation);
+        expect(logged.control!.trust).toEqual(trust);
+        const c = Object.assign({}, logged.control); delete c.generation; delete c.trust;
+        expect(Object.assign({}, logged, { control: c })).toEqual(plain);
+        expect(logged.generation).toEqual(plain.generation);   // the check's own generation stays the setting's
+    }, 60000);
+});

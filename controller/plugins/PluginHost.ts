@@ -39,7 +39,7 @@ import * as fs from 'fs';
 import * as https from 'https';
 import * as path from 'path';
 import { monitorEventLoopDelay, IntervalHistogram } from 'perf_hooks';
-import { API_VERSION, BackupFileSpec, HostApi, PluginEvent, PluginHistorySource, PluginManifest, PluginModule, PluginRouter } from './HostApi';
+import { API_VERSION, BackupFileSpec, GET_ONLY_PREFIXES, HostApi, MOUNT_PREFIXES, MountPrefix, PluginEvent, PluginHistorySource, PluginManifest, PluginModule, PluginRouter } from './HostApi';
 import { capabilities, CapabilityDecl, CapabilityRegistry } from './Registry';
 
 export const START_TIMEOUT_MS = 10000;
@@ -212,7 +212,10 @@ export class PluginHost {
             },
             routes: {
                 router: guard(() => d.newRouter() as PluginRouter),
-                mount: guard((prefix: string, router: PluginRouter) => { inst.routers.set(prefix, router); })
+                mount: guard((prefix: string, router: PluginRouter) => {
+                    if (MOUNT_PREFIXES.indexOf(prefix as MountPrefix) < 0) throw new Error(`a plugin may not mount routes at ${prefix} (only ${MOUNT_PREFIXES.join(', ')})`);
+                    inst.routers.set(prefix, router);
+                })
             },
             events: { on: guard((ev: PluginEvent, fn: (now: number) => any) => { inst.handlers.push({ ev: ev, fn: fn }); }) },
             timers: {
@@ -268,6 +271,7 @@ export class PluginHost {
         return (req: any, res: any, next: any) => {
             const inst = this.inst;
             const r = inst ? inst.routers.get(prefix) : undefined;
+            if (GET_ONLY_PREFIXES.indexOf(prefix as MountPrefix) >= 0 && req.method !== 'GET' && req.method !== 'HEAD') return res.status(405).set('Allow', 'GET').send({ error: `${prefix} answers GET only.` });
             if (!r) return res.status(503).send({ error: `The Model Bench (${this.deps.name}) is not loaded.`, plugin: this.status() });
             try { return this.timed(`${req.method} ${prefix}${req.path === '/' ? '' : req.path}`, () => r(req, res, (err?: any) => { if (err) this.fail(`${req.method} ${prefix}${req.path}`, err); next(err); })); }
             catch (err) { this.fail(`${req.method} ${prefix}${req.path}`, err); next(err); }

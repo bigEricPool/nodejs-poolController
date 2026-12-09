@@ -59,7 +59,9 @@ import type { PowerEvent } from './ChlorinatorUsage';
 import { sameReading, ShadowFetch, ShadowResult } from './SwgAssistShadow';
 import { BuiltInNumbers, EstimateChoice } from './SwgAssistEstimator';
 import { ANOMALY_TOLERANCE_PPM, anomalyToleranceOf, chlorineAdditionPpm, chlorineCreditBetween, creditsChlorine, knownBy, testIntervals } from './SwgAssistTests';
-import type { TestInterval } from './SwgAssistTests';
+import type { CleanTest, TestInterval } from './SwgAssistTests';
+import { cleanTestSet } from './SwgAssistTests';
+import type { EstimateGeneration, EstimateTrust } from './plugins/HostApi';
 
 // How old the newest FC reading can be before the result says its projection is mostly
 // extrapolation.
@@ -1077,6 +1079,8 @@ export interface AutoSwgControl {
     skipped?: { model: string; reason: string }[];
     fcNow: number; burnPerDay: number; maintenancePct: number;
     builtIn: { fcNow: number; burnPerDay: number; maintenancePct: number };
+    // FC model contract 1.4: the model's generation and trust, when it gave them; logged with the check, not used by it
+    generation?: EstimateGeneration; trust?: EstimateTrust;
 }
 
 type SaltDropInput = { fromPpm: number; toPpm: number; pct: number; fromAt: string; toAt: string; addedPpm?: number };
@@ -1116,6 +1120,12 @@ export interface AutoSwgGenerationRecord { ppmPerHourAtFull: number; factor: num
 export const OUTPUT_FACTOR_LIMITS = { min: 0.5, max: 1.1 };
 export function outputFactorOf(setting: number | undefined): number {
     return typeof setting === 'number' && isFinite(setting) && setting >= OUTPUT_FACTOR_LIMITS.min && setting <= OUTPUT_FACTOR_LIMITS.max ? setting : 1;
+}
+
+// The cleaned test set as known at params.asOf (the plugin host's shared.cleanTests): the same cleaning the calculation uses, nothing worked out past it.
+export async function cleanTestSetAsOf(params: AutoSwgParams, html?: string, localSwgEntries: LocalSwgEntry[] = [], archive?: ArchivedHistory): Promise<CleanTest[]> {
+    const t = await cleanTests(params, html, localSwgEntries, undefined, archive);
+    return cleanTestSet(t.fcEvents, t.cyaEvents, t.intervals, t.addedBetween);
 }
 
 type SwgTestSet = Awaited<ReturnType<typeof cleanTests>>;
@@ -1541,6 +1551,8 @@ async function belief(t: SwgTestSet) {
             run: choice.input ? new Date(choice.input.run).toISOString() : undefined,
             builtIn: { fcNow: r2(builtInFc), burnPerDay: r2(builtInBurn), maintenancePct: Math.round(builtInMaint * 10) / 10 }
         };
+        if (choice.input && choice.generation) control.generation = choice.generation;
+        if (choice.input && choice.trust) control.trust = choice.trust;
     }
     // The shadow model's numbers: worked out now when it is asked like the active model (shadowEstimator), else the ones read before the calculation.
     let shadowIn: ShadowFetch | undefined = params.shadow;

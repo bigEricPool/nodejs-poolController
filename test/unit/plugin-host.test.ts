@@ -56,14 +56,15 @@ exports.stop = async () => { ${stopBody} };
 exports.status = () => ({ version: '${version}' });
 `;
 // Calls a dispatcher like express would, and resolves with the status and body.
-function call(host: PluginHost, url: string): Promise<{ code: number; body: any }> {
+function call(host: PluginHost, url: string, method: string = 'GET'): Promise<{ code: number; body: any }> {
     return new Promise(resolve => {
         const app = express();
         app.use('/state/autoSwg/bench', host.dispatcher('/state/autoSwg/bench'));
+        app.use('/state/conditions/derived', host.dispatcher('/state/conditions/derived'));
         app.use((err: any, req: any, res: any, next: any) => res.status(500).send({ error: err.message }));
         const srv = app.listen(0, () => {
             const port = (srv.address() as any).port;
-            fetch(`http://127.0.0.1:${port}${url}`).then(async r => { const b = await r.json().catch(() => undefined); srv.close(); resolve({ code: r.status, body: b }); });
+            fetch(`http://127.0.0.1:${port}${url}`, { method: method }).then(async r => { const b = await r.json().catch(() => undefined); srv.close(); resolve({ code: r.status, body: b }); });
         });
     });
 }
@@ -91,6 +92,36 @@ describe('plugin host: versions and bundle checks', () => {
         writeBundle('incoming', pluginSrc('2'), { tested: false });
         expect(host.check(path.join(base, 'plugins/pool-assist/incoming'))).toMatchObject({ ok: false, error: expect.stringContaining('tested') });
         expect(host.check(path.join(base, 'plugins/pool-assist/incoming'), true)).toMatchObject({ ok: true });
+    });
+});
+
+describe('plugin host: API 1.3', () => {
+    it('loads a bundle built for 1.2 (a lower minor)', async () => {
+        const host = new PluginHost(deps());
+        writeBundle('current', pluginSrc('1.2.0').replace("apiVersion: '1.0'", "apiVersion: '1.2'"), { apiVersion: '1.2' });
+        await host.loadAtStartup();
+        expect(host.loaded()).toBe(true);
+        expect(await call(host, '/state/autoSwg/bench')).toEqual({ code: 200, body: { version: '1.2.0' } });
+    });
+    it('mounts the derived conditions routes, which answer GET only', async () => {
+        const host = new PluginHost(deps());
+        expect((await call(host, '/state/conditions/derived/hours')).code).toBe(503);
+        expect((await call(host, '/state/conditions/derived/hours', 'POST')).code).toBe(405);
+        writeBundle('current', pluginSrc('1.3.0', `const d = a.routes.router(); d.get('/hours', (req, res) => res.status(200).send({ hours: [] })); d.post('/hours', (req, res) => res.status(200).send({ wrote: true })); a.routes.mount('/state/conditions/derived', d);`), { apiVersion: '1.3' });
+        await host.loadAtStartup();
+        expect(host.loaded()).toBe(true);
+        expect(await call(host, '/state/conditions/derived/hours')).toEqual({ code: 200, body: { hours: [] } });
+        expect(await call(host, '/state/conditions/derived/hours', 'POST')).toEqual({ code: 405, body: { error: '/state/conditions/derived answers GET only.' } });
+        expect((await call(host, '/state/conditions/derived/hours', 'DELETE')).code).toBe(405);
+        // the bench prefix still takes any method
+        expect((await call(host, '/state/autoSwg/bench')).code).toBe(200);
+    });
+    it('refuses a mount at any other prefix: the plugin does not start', async () => {
+        const host = new PluginHost(deps());
+        writeBundle('current', pluginSrc('1.3.0', `a.routes.mount('/state/chlorinator', a.routes.router());`), { apiVersion: '1.3' });
+        await host.loadAtStartup();
+        expect(host.loaded()).toBe(false);
+        expect(host.status().lastError).toMatch(/may not mount routes at \/state\/chlorinator/);
     });
 });
 

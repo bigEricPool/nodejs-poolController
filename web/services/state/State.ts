@@ -33,7 +33,8 @@ import { ServiceParameterError } from "../../../controller/Errors";
 import { readShadow, recordShadow, ShadowFetch, SHADOW_KEEP_DAYS, SHADOW_MAX_AGE_MS } from "../../../controller/SwgAssistShadow";
 import { checkTrigger, makeEstimator } from "../../../controller/SwgAssistTrigger";
 import type { BuiltInNumbers } from "../../../controller/SwgAssistEstimator";
-import { buildCombinedHistory, buildProjectionAccuracy, buildTune, buildWhatIfSweep, cachedPageHtml, computeRecommendation, computeSwgCapacity, formatLocalDateTime, latestCheckMs, minutesToHHMM, missedScheduledCheck, nextScheduledCheck, nextWindowStartAfter, releaseCalculationCaches } from "../../../controller/AutoSwgService";
+import { buildCombinedHistory, buildProjectionAccuracy, buildTune, buildWhatIfSweep, cachedPageHtml, cleanTestSetAsOf, computeRecommendation, computeSwgCapacity, formatLocalDateTime, latestCheckMs, minutesToHHMM, missedScheduledCheck, nextScheduledCheck, nextWindowStartAfter, releaseCalculationCaches } from "../../../controller/AutoSwgService";
+import type { CleanTest } from "../../../controller/SwgAssistTests";
 import type { AutoSwgParams, PageReadings } from "../../../controller/AutoSwgService";
 import { appendTuneHistory, markLastTuneApplied, markLastTuneHeld, readTuneHistory } from "../../../controller/AutoSwgTuneHistory";
 import type { TuneResult } from "../../../controller/AutoSwgService";
@@ -759,6 +760,18 @@ export function swgAssistProjector(): (asOf: number, dataAsOf?: number) => Promi
     };
 }
 setPoolAssistSources({ swgAssistProjector: swgAssistProjector });
+// SWG Assist's cleaned tests as known at asOf, for the plugin (host API 1.3 shared.cleanTests): the calculation's own cleaning step with the settings
+// and data of a live check, read at the call. undefined when it cannot be made (no tests or no SWG record yet).
+export async function swgAssistCleanTests(asOf: number): Promise<CleanTest[] | undefined> {
+    try {
+        const params = Object.assign(autoSwgProjectionParams(sys.autoSwg), { asOf: new Date(asOf) });
+        const html = cachedPageHtml(24 * 3600000) || '<html><body></body></html>';
+        const archive = { fc: archivedFcReadings(), swg: archivedSwgEvents(), cya: archivedCyaReadings(), chlorine: archivedChlorineAdditions(), temp: archivedWaterTemps() };
+        return await cleanTestSetAsOf(params, html, toLocalSwgEntries(readAutoSwgHistory()), archive);
+    }
+    catch (err) { return undefined; }
+}
+setPoolAssistSources({ cleanTests: swgAssistCleanTests });
 
 function updateAutoSwgProjection() {
     void updateProjectionPoints({ shareCode: sys.autoSwg.shareCode, poolName: sys.autoSwg.poolName, chlorCycle: autoSwgChlorCycle(sys.autoSwg) });
@@ -2284,6 +2297,8 @@ export class StateRoute {
         // SWG Assist Model Bench: its routes are the Pool Assist plugin's (packages/pool-assist/src/index.ts lists them), served through the plugin host
         // (controller/plugins/PoolAssist.ts): 503 while the plugin is not loaded. GET /app/plugins/pool-assist is its status; POST .../reload reloads it.
         app.use('/state/autoSwg/bench', poolAssistHost.dispatcher('/state/autoSwg/bench'));
+        // The plugin's derived conditions (air and solar fill, coverage: worked out from the conditions log), GET only (host API 1.3).
+        app.use('/state/conditions/derived', poolAssistHost.dispatcher('/state/conditions/derived'));
         initPoolAssistRoutes(app);
         // How well the algorithm's projections have matched the FC readings actually measured (see
         // buildProjectionAccuracy). Reads the PoolMath share page once; ?days= sets how far back (default 120).
