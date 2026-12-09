@@ -30,7 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../logger/Logger';
-import { ConditionEvent } from './SensorHistory';
+import { CONDITIONS_V, ConditionEvent } from './SensorHistory';
 
 export interface BackfillContext {
     pumpIdByName: { [name: string]: number };   // the pumps' names as the log gives them
@@ -81,7 +81,7 @@ export function eventsFromLog(text: string, ctx: BackfillContext, last: { [k: st
         for (const k of Object.keys(st)) {
             if (last[k] === st[k]) continue;
             last[k] = st[k];
-            out.push({ t: new Date(t).toISOString(), k: k, on: st[k], src: 'solarLog' });
+            out.push({ t: new Date(t).toISOString(), v: CONDITIONS_V, k: k, on: st[k], src: 'solarLog' });
         }
     }
     return out;

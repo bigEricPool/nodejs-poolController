@@ -51,6 +51,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //   { t, ev: 'settings', section, changes: [{ p, from, to }] }   a setting a model's inputs depend on changed (see SettingsAudit); baseline: true
 //                                   with the values the first time a section is seen. Secrets are never written.
 // data/conditionEvents.backfill.jsonl holds the same kind of state lines rebuilt from older logs (ConditionBackfill.ts), each with src.
+//
+// Every line, hour and event, carries v, the version of the samplers' shape (CONDITIONS_V). Lines written before the field existed have none and
+// read as version 1 (conditionsLineVersion); they are read as they are, never rewritten. A reader that needs to tell the shapes apart goes by v,
+// so a later change to a sampler bumps CONDITIONS_V and leaves the old lines readable. The samplers record raw readings and state flags only:
+// what a reading means for a model (fills, which hours count) is worked out by the reader.
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../logger/Logger';
@@ -59,6 +64,8 @@ const HOUR_MS = 3600000;
 const DAY_MS = 24 * HOUR_MS;
 const KEEP_MS = 731 * DAY_MS;
 export const SAMPLE_MS = 10000;
+// The version written on every line (see the top). 2: the hour line with temps/on/speed/chlor and the event lines beside it.
+export const CONDITIONS_V = 2;
 const MAX_CREDIT_MS = 15000;          // the most one sample can credit: a longer gap means nothing was watching
 const PARTIAL_SAVE_MS = 5 * 60000;
 
@@ -81,7 +88,15 @@ export interface ConditionSample {
     speed?: { [pump: string]: { id: number; watts: number } };
     chlor?: { [id: string]: { set?: number; tgt?: number; out?: number; st?: number; salt?: number } };
 }
-export interface ConditionEvent { t: string; k?: string; on?: boolean; ev?: string; atStart?: boolean; src?: string;[x: string]: any; }
+export interface ConditionEvent { t: string; v?: number; k?: string; on?: boolean; ev?: string; atStart?: boolean; src?: string;[x: string]: any; }
+// The version of a line, hour or event: its v, or 1 for a line written before v existed.
+export function conditionsLineVersion(line: { v?: any }): number {
+    return line && typeof line.v === 'number' && isFinite(line.v) ? line.v : 1;
+}
+// An event line with the version, put right after its time (a line that already has one keeps it).
+export function versionedEvent(e: ConditionEvent): ConditionEvent {
+    return typeof e.v === 'number' ? e : Object.assign({ t: e.t, v: CONDITIONS_V }, e);
+}
 
 const usable = (x: any): x is number => typeof x === 'number' && isFinite(x) && x > -40 && x < 200;
 const num = (x: any): x is number => typeof x === 'number' && isFinite(x);
@@ -151,7 +166,7 @@ export function hourLine(acc: HourAcc): SensorHour {
     const solar = acc.temps.solar, air = acc.temps.air;
     if (solar) { h.solar = r2(solar.sum / solar.n); h.solarHi = r2(solar.max); }
     if (air) h.air = r2(air.sum / air.n);
-    h.v = 2;
+    h.v = CONDITIONS_V;
     h.sec = Math.round(acc.sec);
     const temps: { [k: string]: SensorStat } = {};
     for (const k of Object.keys(acc.temps)) {
@@ -333,6 +348,7 @@ export class SensorHistory {
     }
     public appendEvents(evs: ConditionEvent[]) {
         if (!evs.length) return;
+        evs = evs.map(versionedEvent);
         try {
             const f = this.eventsFile();
             fs.mkdirSync(path.dirname(f), { recursive: true });

@@ -8,7 +8,7 @@ import * as path from 'path';
 
 vi.mock('../../logger/Logger', () => ({ logger: { error: () => {}, warn: () => {}, info: () => {}, verbose: () => {}, debug: () => {}, silly: () => {} } }));
 
-import { AIR_OFFSET_MIN_HOURS, ConditionSample, hourLine, onSecondsByHour, SensorHistory, sensorHourOf, splitOf, stationAirFill } from '../../controller/SensorHistory';
+import { AIR_OFFSET_MIN_HOURS, CONDITIONS_V, ConditionSample, conditionsLineVersion, hourLine, onSecondsByHour, SensorHistory, sensorHourOf, splitOf, stationAirFill } from '../../controller/SensorHistory';
 
 const H = 3600000;
 const T = Date.UTC(2026, 10, 22, 14);
@@ -74,8 +74,8 @@ describe('events and restarts', () => {
         s.sample(sample({ on: { circuit6: true, 'pump50.r1': true } }), T);
         s.sample(sample({ on: { circuit6: true, 'pump50.r1': false } }), T + 10000);
         const ev = lines(path.join(d, 'conditionEvents.jsonl'));
-        expect(ev[0]).toEqual({ t: new Date(T).toISOString(), ev: 'start' });
-        expect(ev[1]).toEqual({ t: new Date(T + 10000).toISOString(), k: 'pump50.r1', on: false });
+        expect(ev[0]).toEqual({ t: new Date(T).toISOString(), v: 2, ev: 'start' });
+        expect(ev[1]).toEqual({ t: new Date(T + 10000).toISOString(), v: 2, k: 'pump50.r1', on: false });
         expect(ev.length).toBe(2);
     });
     it('takes up the hour in progress after a restart in the same hour, and marks what changed while stopped', () => {
@@ -94,8 +94,8 @@ describe('events and restarts', () => {
         expect(h.sec).toBe(20);
         expect(h.on).toEqual({ circuit3: 10 });
         const ev = lines(path.join(d, 'conditionEvents.jsonl'));
-        expect(ev.filter(e => e.ev === 'start')[1]).toEqual({ t: new Date(T + 600000).toISOString(), ev: 'start', lastAlive: new Date(T + 20000).toISOString() });
-        expect(ev.find(e => e.k === 'circuit3')).toEqual({ t: new Date(T + 600000).toISOString(), k: 'circuit3', on: true, atStart: true });
+        expect(ev.filter(e => e.ev === 'start')[1]).toEqual({ t: new Date(T + 600000).toISOString(), v: 2, ev: 'start', lastAlive: new Date(T + 20000).toISOString() });
+        expect(ev.find(e => e.k === 'circuit3')).toEqual({ t: new Date(T + 600000).toISOString(), v: 2, k: 'circuit3', on: true, atStart: true });
     });
     it('writes the saved hour when the restart comes after it ended, once', () => {
         const d = tmpDir();
@@ -171,5 +171,32 @@ describe('the station air fill', () => {
         expect(f.offset).toBe(0);
         expect(f.offsetHours).toBe(1);
         expect(f.hours).toEqual([{ t: T0, n: 360, air: 75, airStation: 70 }, { t: T0 + H, n: 0, airStation: 68, airFill: 68 }]);
+    });
+});
+
+describe('the version on every line', () => {
+    it('writes v on every new hour and event line, and reads the lines from before v beside them as version 1', () => {
+        const d = tmpDir();
+        // lines written before v: an old two-sensor hour and old event lines
+        fs.writeFileSync(path.join(d, 'sensorHistoryHourly.jsonl'), JSON.stringify({ t: T - 3 * H, n: 4, solar: 90, solarHi: 93, air: 70 }) + '\n');
+        fs.writeFileSync(path.join(d, 'conditionEvents.jsonl'), JSON.stringify({ t: new Date(T - 3 * H).toISOString(), k: 'circuit6', on: true }) + '\n'
+            + JSON.stringify({ t: new Date(T - 2 * H).toISOString(), ev: 'settings', section: 'solar', changes: [{ p: 'x', from: 1, to: 2 }] }) + '\n');
+        const s = new SensorHistory(() => d);
+        s.sample(sample({ temps: { air: 70 }, on: { circuit6: true } }), T);
+        s.sample(sample({ temps: { air: 71 }, on: { circuit6: false } }), T + 10000);
+        s.appendEvents([{ t: new Date(T + 20000).toISOString(), ev: 'settings', section: 'pumps', changes: [{ p: 'y', from: 1, to: 2 }] }]);
+        s.sample(sample({ temps: { air: 72 }, on: { circuit6: false } }), T + H + 1000);
+        const hours = lines(path.join(d, 'sensorHistoryHourly.jsonl'));
+        expect(hours.map(conditionsLineVersion)).toEqual([1, CONDITIONS_V]);
+        expect(hours[1].v).toBe(2);
+        const ev = lines(path.join(d, 'conditionEvents.jsonl'));
+        expect(ev.map(conditionsLineVersion)).toEqual([1, 1, 2, 2, 2]);
+        expect(Object.keys(ev[3]).slice(0, 2)).toEqual(['t', 'v']);
+        // both kinds read: the hours and the events, old and new, oldest first
+        const r = new SensorHistory(() => d);
+        expect(r.hours(0, Infinity).map(h => h.t)).toEqual([T - 3 * H, T]);
+        expect(r.hours(0, Infinity)[0]).toEqual({ t: T - 3 * H, n: 4, solar: 90, solarHi: 93, air: 70 });
+        expect(r.events(0, Infinity, false).map(e => e.ev || e.k)).toEqual(['circuit6', 'settings', 'start', 'circuit6', 'settings']);
+        expect(r.benchHours(0, Infinity).map(h => h.air)).toEqual([70, 70.5]);
     });
 });
