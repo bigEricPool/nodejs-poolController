@@ -58,6 +58,8 @@ import { cycleGenerationPpm, readFaultHours, readPowerEvents } from './AutoSwgCy
 import type { PowerEvent } from './ChlorinatorUsage';
 import { sameReading, ShadowFetch, ShadowResult } from './SwgAssistShadow';
 import { BuiltInNumbers, EstimateChoice } from './SwgAssistEstimator';
+import { ANOMALY_TOLERANCE_PPM, anomalyToleranceOf, chlorineAdditionPpm, chlorineCreditBetween, creditsChlorine, knownBy, testIntervals } from './SwgAssistTests';
+import type { TestInterval } from './SwgAssistTests';
 
 // How old the newest FC reading can be before the result says its projection is mostly
 // extrapolation.
@@ -69,8 +71,7 @@ const AWAY_SUGGEST_MARGIN = 0;
 // Default for params.fcAnomalyTolerancePpm: an FC rise that the SWG output and logged additions fall
 // short of explaining by more than this many ppm (a test varies by about a ppm) marks the interval
 // as suspect: an unlogged chlorine addition, a mistyped reading, or a missing SWG % entry. Such
-// intervals are left out of the average. 0 turns the check off.
-const ANOMALY_TOLERANCE_PPM = 2;
+// intervals are left out of the average. 0 turns the check off. (SwgAssistTests.ts, with the rest of the test cleaning.)
 
 // How far apart (as a fraction) njsPC's SWG rating and the rating PoolMath's recent SWG entries imply
 // can be before the calculation warns.
@@ -277,6 +278,10 @@ export interface AutoSwgParams {
     // Share (percent) of a day's FC consumption that happens in daylight. 0 or omitted =
     // estimate it from the day length with the parabolic model (see parabolicDaytimeShare).
     daytimeSharePct?: number;
+    // Belief mode (autoSwg.beliefMode): 'hedges' (default, today's projection) or 'uncertainty' (not in this build: it falls back to 'hedges').
+    beliefMode?: AutoSwgBeliefMode;
+    // Output factor (autoSwg.outputFactor): the SWG's real output as a share of its rating; default 1. Used only within OUTPUT_FACTOR_LIMITS.
+    outputFactor?: number;
 }
 
 export interface AutoSwgResult {
@@ -350,6 +355,8 @@ export interface AutoSwgResult {
     localSwgEntriesUsed: number;     // entries from the local SWG % change log that fed the calculation
     poolMathSwgEntriesReplaced: number; // PoolMath SWG entries ignored because a local entry was within an hour
     rationale: string[];
+    belief?: AutoSwgBeliefRecord;            // FC now as belief gave it (before the storm and outage response), and the belief mode that drove it
+    generation?: AutoSwgGenerationRecord;    // the SWG output this check used (ppm per hour at 100%), with the output factor and where it came from
 }
 
 // A past SWG % change (an applied recommendation or a manual change), as recorded
@@ -491,11 +498,8 @@ const ML_PER_UNIT: { [unit: string]: number } = {
 // "70 oz of Liquid Chlorine - 10%" as the share page's addition card reads once its markup is stripped.
 const LIQUID_CHLORINE_PATTERN = /([\d.,]+)\s*(fl\s*oz|oz|gal|qt|pt|cups?|ml|l)\b\s*of\s*Liquid\s*Chlorine[^\d]*([\d.]+)\s*%/i;
 
-// ppm of FC a liquid chlorine addition adds to a pool of `gallons`: strength x volume / pool
-// volume (1 gal of 10% in 10,000 gal is 10 ppm).
-export function chlorineAdditionPpm(a: { percent: number; ml: number }, gallons: number): number {
-    return gallons > 0 ? (a.percent / 100) * 1_000_000 * a.ml / (gallons * 3785.411784) : 0;
-}
+// ppm of FC a liquid chlorine addition adds to a pool of `gallons` (SwgAssistTests.ts; exported here as before).
+export { chlorineAdditionPpm };
 
 interface ParsedCards {
     chlorineAdditions: ChlorineAddition[];
@@ -1095,7 +1099,30 @@ export function stormSaltDropFor(p: { saltDrop?: SaltDropInput; stormSaltDrop?: 
     return after(p.saltDrop);
 }
 
+// The calculation in three steps (restructure plan, stage 1): cleanTests reads the tests and the SWG record and cleans the tests (SwgAssistTests.ts);
+// belief works out where FC is now and the burn (the built-in projection with today's hedges, or the active model's numbers); decision works out the %
+// from them (the storm and outage response, range control or the target, Away, the floors). The result is exactly what the single function gave.
 export async function computeRecommendation(params: AutoSwgParams, html?: string, localSwgEntries: LocalSwgEntry[] = [], onPageParsed?: (page: PageReadings) => void, archive?: ArchivedHistory): Promise<AutoSwgResult> {
+    const tests = await cleanTests(params, html, localSwgEntries, onPageParsed, archive);
+    const b = await belief(tests);
+    return decision(tests, b);
+}
+
+// The settings as they apply to belief: 'hedges' (today's projection) is the only mode this build has; 'uncertainty' falls back to it for every check.
+export type AutoSwgBeliefMode = 'hedges' | 'uncertainty';
+export interface AutoSwgBeliefRecord { fcNow: number; sigma?: number; source: 'hedges'; requested?: AutoSwgBeliefMode; fallback?: string; }
+export interface AutoSwgGenerationRecord { ppmPerHourAtFull: number; factor: number; source: 'setting'; }
+// The output factor in force: the setting when it is a number within OUTPUT_FACTOR_LIMITS, else 1 (the rated output).
+export const OUTPUT_FACTOR_LIMITS = { min: 0.5, max: 1.1 };
+export function outputFactorOf(setting: number | undefined): number {
+    return typeof setting === 'number' && isFinite(setting) && setting >= OUTPUT_FACTOR_LIMITS.min && setting <= OUTPUT_FACTOR_LIMITS.max ? setting : 1;
+}
+
+type SwgTestSet = Awaited<ReturnType<typeof cleanTests>>;
+type SwgBelief = Awaited<ReturnType<typeof belief>>;
+
+// Step 1: the tests, the SWG record and the generation primitives, with the tests cleaned (as known by asOf, liquid chlorine credited, anomalies flagged).
+async function cleanTests(params: AutoSwgParams, html: string | undefined, localSwgEntries: LocalSwgEntry[], onPageParsed: ((page: PageReadings) => void) | undefined, archive: ArchivedHistory | undefined) {
     const rationale: string[] = [];
     const swgStart = parseTimeOfDay(params.swgStartTime);
     const swgStop = parseTimeOfDay(params.swgStopTime);
@@ -1106,10 +1133,10 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     const parsedCards = parseWithArchive(pageHtml, params.poolName, archive);
     // With `asOf`, only what had been logged by then counts.
     const asOfMs = params.asOf ? params.asOf.getTime() : undefined;
-    const upTo = <T extends { ts: Date }>(list: T[]): T[] => typeof asOfMs === 'undefined' ? list : list.filter(e => e.ts.getTime() <= asOfMs);
+    const upTo = <T extends { ts: Date }>(list: T[]): T[] => knownBy(list, asOfMs);
     let dataMs = asOfMs;
     if (params.dataAsOf) dataMs = typeof asOfMs === 'undefined' ? params.dataAsOf.getTime() : Math.min(asOfMs, params.dataAsOf.getTime());
-    const upToData = <T extends { ts: Date }>(list: T[]): T[] => typeof dataMs === 'undefined' ? list : list.filter(e => e.ts.getTime() <= dataMs);
+    const upToData = <T extends { ts: Date }>(list: T[]): T[] => knownBy(list, dataMs);
     const fcEvents = upToData(parsedCards.fcEvents);
     const poolMathSwgEvents = upTo(parsedCards.swgEvents);
     const cyaEvents = upToData(parsedCards.cyaEvents);
@@ -1185,10 +1212,8 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
 
     // Liquid chlorine added between two points counts as FC the SWG didn't make.
     const additions = upTo(parsedCards.chlorineAdditions);
-    const creditAdditions = params.creditChlorineAdditions !== false && params.gallons > 0 && additions.length > 0;
-    const addedBetween = (a: Date, b: Date): number => creditAdditions
-        ? additions.filter(x => x.ts.getTime() > a.getTime() && x.ts.getTime() <= b.getTime()).reduce((sum, x) => sum + chlorineAdditionPpm(x, params.gallons), 0)
-        : 0;
+    const creditAdditions = creditsChlorine(params.creditChlorineAdditions, params.gallons, additions);
+    const addedBetween = (a: Date, b: Date): number => chlorineCreditBetween(additions, params.gallons, creditAdditions, a, b);
 
     // Super chlorinate: the cell at 100% for the run's powered hours, while the % setting (and so the SWG entries) stays as it was. Each run is credited as
     // FC added, like liquid chlorine: what the cell made at 100% in the run, less what the SWG entries already credit for the span. The subtraction takes out
@@ -1280,29 +1305,34 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     };
 
     // Time-weighted running average FC consumption over the last windowDays.
-    const anomalyTolerance = typeof params.fcAnomalyTolerancePpm === 'number' && params.fcAnomalyTolerancePpm >= 0 ? params.fcAnomalyTolerancePpm : ANOMALY_TOLERANCE_PPM;
+    const anomalyTolerance = anomalyToleranceOf(params.fcAnomalyTolerancePpm);
     // Before the first SWG entry there is no record of what the SWG was doing, and the output is treated as
     // zero -- so an interval that starts there would show a stretch with no chlorine generation. It is left
     // out of the average (the bad number would otherwise pass straight through to the burn rate).
     const firstSwgMs = swgEvents[0].ts.getTime();
-    const intervals: { t1: Date; t2: Date; perDay: number; consumed: number; rise: number; gen: number; added: number; days: number; suspect: boolean; uncovered: boolean }[] = [];
-    for (let i = 0; i < fcEvents.length - 1; i++) {
-        const [t1, fc1] = [fcEvents[i].ts, fcEvents[i].value];
-        const [t2, fc2] = [fcEvents[i + 1].ts, fcEvents[i + 1].value];
-        if (t2.getTime() <= t1.getTime()) continue;
-        const gen = genInterval(t1, t2);
-        const rawDelta = fc2 - fc1;
-        const added = addedBetween(t1, t2) + superChlorCredit(t1, t2, 'interval');
-        const consumed = gen + added - rawDelta;
-        const days = dayEquivalents(t1, t2);
-        // an interval with a super chlorinate run in it is not flagged: the rise is the run's
-        const suspect = anomalyTolerance > 0 && consumed < -anomalyTolerance && scRunsIn(t1, t2).length === 0;
-        intervals.push({ t1, t2, perDay: days > 0 ? consumed / days : 0, consumed, rise: rawDelta, gen, added, days, suspect, uncovered: t1.getTime() < firstSwgMs });
-    }
+    const intervals: TestInterval[] = testIntervals(fcEvents, {
+        generated: genInterval, added: (t1, t2) => addedBetween(t1, t2) + superChlorCredit(t1, t2, 'interval'), dayEquivalents: dayEquivalents,
+        superChlorIn: (t1, t2) => scRunsIn(t1, t2).length > 0, tolerance: anomalyTolerance, firstSwgMs: firstSwgMs
+    });
 
     if (params.onIntervals) params.onIntervals(intervals.map(iv => ({ t1: iv.t1, t2: iv.t2, gen: iv.gen, added: iv.added, rise: iv.rise, days: iv.days, perDay: iv.perDay, suspect: iv.suspect })));
 
     const rightNow = params.asOf ? new Date(params.asOf) : new Date();
+    return {
+        params, rationale, swgStart, swgStop, swgHours, asOfMs, fcEvents, poolMathSwgEvents, cyaEvents, tempEvents, swgMerge, swgEvents, ratingNote, daylight,
+        dayEquivalents, dateAfterDayEquivalents, additions, creditAdditions, addedBetween, ratedPpmPer24h, scRuns, cyc, powerEvents, cycleSince, cycleSettings,
+        normalSwgEvents, faultHours, cycleGen, genInterval, genSince, superChlorCredit, anomalyTolerance, firstSwgMs, intervals, rightNow
+    };
+}
+
+// Step 2: where FC is now and the burn. The built-in projection (the running average, the weighting and its taper: today's hedges), and the active
+// model's numbers in its place when one is chosen; the shadow model's numbers; the misses the range for the next test is drawn from.
+async function belief(t: SwgTestSet) {
+    const {
+        params, rationale, swgStart, swgStop, swgHours, asOfMs, fcEvents, poolMathSwgEvents, tempEvents, swgMerge, swgEvents, daylight,
+        dayEquivalents, additions, creditAdditions, addedBetween, ratedPpmPer24h, scRuns, cyc, cycleSince, cycleSettings,
+        normalSwgEvents, faultHours, cycleGen, genSince, superChlorCredit, firstSwgMs, intervals, rightNow
+    } = t;
     // The running average as it stood at `end`, from the readings logged by then (intervals that end after it are not known yet). The live
     // calculation uses it at rightNow; the range for the next test (below) uses it at each past reading, which is what a calculation run then
     // would have used -- the same walk-forward the Projection Accuracy report does with a full calculation per reading.
@@ -1451,8 +1481,11 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     // SWG capacity. swgLbsPerDay is the manufacturer's rated output at 100% duty
     // over a full 24h day; scale it down to what's actually achievable at 100%
     // duty within the shorter configured run window.
-    const maxDailyPpmAtFull = ppmPerDayAtFullDuty(params.gallons, params.swgLbsPerDay, swgHours);
-    rationale.push(`SWG capacity: ${params.swgLbsPerDay} lbs/day (rated over 24h) -> ${maxDailyPpmAtFull.toFixed(2)} ppm/day at 100% duty cycle over ${swgHours}h/day (${params.swgStartTime}-${params.swgStopTime} ${params.timezone}).`);
+    // The output factor (autoSwg.outputFactor, default 1: the rated output) scales it; 1 leaves every number as it was.
+    const outputFactor = outputFactorOf(params.outputFactor);
+    const maxDailyPpmAtFull = ppmPerDayAtFullDuty(params.gallons, params.swgLbsPerDay, swgHours) * outputFactor;
+    rationale.push(`SWG capacity: ${params.swgLbsPerDay} lbs/day (rated over 24h)${outputFactor !== 1 ? ` x an output factor of ${outputFactor}` : ''} -> ${maxDailyPpmAtFull.toFixed(2)} ppm/day at 100% duty cycle over ${swgHours}h/day (${params.swgStartTime}-${params.swgStopTime} ${params.timezone}).`);
+    const generationRecord: AutoSwgGenerationRecord = { ppmPerHourAtFull: swgHours > 0 ? Math.round(maxDailyPpmAtFull / swgHours * 10000) / 10000 : 0, factor: outputFactor, source: 'setting' };
 
     let recommendedPct = 0;
     if (maxDailyPpmAtFull > 0) {
@@ -1516,6 +1549,46 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
         catch (err) { shadowIn = { model: (shadowIn && shadowIn.model) || 'the shadow model', fallback: `its estimate failed: ${err && err.message}` }; }
     }
 
+    // How far the projection has missed the tests that followed it (for the range where the next test is likely to read, worked out in decision;
+    // the walk-forward is explained there). Worked out here, with the projection it scores; it changes nothing above.
+    const rangeTaperStart = typeof params.projectionTaperStartDays === 'number' ? params.projectionTaperStartDays : 3;
+    const rangeTaperEnd = typeof params.projectionTaperEndDays === 'number' ? params.projectionTaperEndDays : 0;
+    const rangeMisses: number[] = [];
+    for (const iv of intervals) {
+        const gap = (iv.t2.getTime() - iv.t1.getTime()) / 86400000;
+        if (iv.t1.getTime() < lastFc.ts.getTime() - FC_RANGE_LOOKBACK_DAYS * 86400000 || iv.uncovered || iv.suspect || gap < 0.1 || gap > 14) continue;
+        const asOfThen = new Date(iv.t2.getTime() - 60000);
+        const then = averageAsOf(asOfThen);
+        if (!(then.coveredDays > 0)) continue;   // a calculation then would have had nothing to average (the report skips it too)
+        const elapsedThen = (asOfThen.getTime() - iv.t1.getTime()) / 86400000;
+        const generatedThen = genSince(iv.t1, asOfThen);
+        const weightThen = projectionWeight(baseWeight, elapsedThen, rangeTaperStart, rangeTaperEnd);
+        const projectedRise = weightThen * (generatedThen - (then.weightedTotal / then.coveredDays) * dayEquivalents(iv.t1, asOfThen)) + addedBetween(iv.t1, asOfThen) + superChlorCredit(iv.t1, asOfThen, 'projection', weightThen);
+        rangeMisses.push(projectedRise - iv.rise);
+    }
+    // The belief record: FC now before the storm and outage response, from today's hedges (no spread yet). 'uncertainty' is not in this build.
+    const beliefRecord: AutoSwgBeliefRecord = { fcNow: Math.round(projectedCurrentFc * 100) / 100, source: 'hedges' };
+    if (params.beliefMode === 'uncertainty') { beliefRecord.requested = 'uncertainty'; beliefRecord.fallback = 'uncertainty mode is not in this build'; }
+    return {
+        avgPerDay, recommendedPct, maxDailyPpmAtFull, projectedCurrentFc, builtInFc, builtInBurn, control, modelPoints, shadowIn, lastFc, elapsedDays, latestSwg,
+        swgGeneratedSinceReading, baseWeight, effectiveWeight, addedSinceReading, modelChange, averageAsOf, windowStart, windowExtended, weightedTotal, coveredDays,
+        avgConsumptionSummary, fcAnomalyNote, superChlorShown, cycleCount, burnTempNote, rangeMisses, beliefRecord, generationRecord
+    };
+}
+
+// Step 3: the % from the belief. The storm and outage response, the range for the next test, the target or range control, Away, the stale-FC floor
+// and the storm cap, and the result.
+function decision(t: SwgTestSet, b: SwgBelief): AutoSwgResult {
+    const {
+        params, rationale, swgStart, swgStop, swgHours, asOfMs, fcEvents, cyaEvents, swgMerge, swgEvents, ratingNote, dayEquivalents, dateAfterDayEquivalents,
+        additions, scRuns, powerEvents, cycleSince, cycleSettings, faultHours, rightNow
+    } = t;
+    const {
+        avgPerDay, recommendedPct, maxDailyPpmAtFull, builtInFc, builtInBurn, control, modelPoints, shadowIn, lastFc, elapsedDays, latestSwg,
+        swgGeneratedSinceReading, baseWeight, effectiveWeight, addedSinceReading, modelChange, averageAsOf, windowStart, windowExtended, weightedTotal, coveredDays,
+        avgConsumptionSummary, fcAnomalyNote, superChlorShown, cycleCount, burnTempNote, rangeMisses
+    } = b;
+    let projectedCurrentFc = b.projectedCurrentFc;
     // With the last reading this old, the projection is mostly extrapolation from an
     // average -- worth saying so rather than presenting it with the same confidence as one
     // anchored to a recent test.
@@ -1596,21 +1669,6 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
     // different look like a large miss (2 ppm/day in the summer against 0.5 in November gave +/-5 where the projection missed by about
     // +/-2). Not replayed: the optional water temperature adjustment, the storm and outage corrections (a past calculation does not apply
     // them either). Intervals left out of the average (before the SWG record, or flagged as suspect) are left out here too.
-    const rangeTaperStart = typeof params.projectionTaperStartDays === 'number' ? params.projectionTaperStartDays : 3;
-    const rangeTaperEnd = typeof params.projectionTaperEndDays === 'number' ? params.projectionTaperEndDays : 0;
-    const rangeMisses: number[] = [];
-    for (const iv of intervals) {
-        const gap = (iv.t2.getTime() - iv.t1.getTime()) / 86400000;
-        if (iv.t1.getTime() < lastFc.ts.getTime() - FC_RANGE_LOOKBACK_DAYS * 86400000 || iv.uncovered || iv.suspect || gap < 0.1 || gap > 14) continue;
-        const asOfThen = new Date(iv.t2.getTime() - 60000);
-        const then = averageAsOf(asOfThen);
-        if (!(then.coveredDays > 0)) continue;   // a calculation then would have had nothing to average (the report skips it too)
-        const elapsedThen = (asOfThen.getTime() - iv.t1.getTime()) / 86400000;
-        const generatedThen = genSince(iv.t1, asOfThen);
-        const weightThen = projectionWeight(baseWeight, elapsedThen, rangeTaperStart, rangeTaperEnd);
-        const projectedRise = weightThen * (generatedThen - (then.weightedTotal / then.coveredDays) * dayEquivalents(iv.t1, asOfThen)) + addedBetween(iv.t1, asOfThen) + superChlorCredit(iv.t1, asOfThen, 'projection', weightThen);
-        rangeMisses.push(projectedRise - iv.rise);
-    }
     const rangeSpread = fcRangeHalfWidth(rangeMisses, elapsedDays);
     const projectedFcRange = {
         low: Math.max(0, projectedCurrentFc - rangeSpread.halfWidth), high: projectedCurrentFc + rangeSpread.halfWidth, sd: rangeSpread.sd, halfWidth: rangeSpread.halfWidth,
@@ -2056,6 +2114,8 @@ export async function computeRecommendation(params: AutoSwgParams, html?: string
         localSwgEntriesUsed: swgMerge.localUsed,
         poolMathSwgEntriesReplaced: swgMerge.replaced,
         rationale,
+        belief: b.beliefRecord,
+        generation: b.generationRecord,
     };
 }
 

@@ -59,6 +59,7 @@ export const AUTO_SWG_LOGGED_SETTINGS = [
     'autoApplyEnabled', 'autoCheckEnabled', 'autoCheckHours', 'autoCheckStartTime', 'autoApplyWarnThresholdPct',
     'windowDays', 'daytimeLossSharePct', 'creditChlorineAdditions', 'fcAnomalyTolerancePpm',
     'projectionWeight', 'projectionTaperStartDays', 'projectionTaperEndDays', 'overshootPpmPerDay', 'protectOvernightLow', 'nightBurnRatio', 'burnTempAdjust',
+    'beliefMode', 'outputFactor',
     'mode', 'autoTuneEnabled', 'autoTuneAfterFcReadings', 'autoTuneApplyEnabled', 'autoTuneApplyAfterManual',
     'stormResponseEnabled', 'stormMaxExtraPct', 'stormMaxDays', 'awayEnabled', 'awayTargetFc', 'awayMaintMultiplier',
     'shareCode', 'poolName'

@@ -2663,6 +2663,10 @@ export class AutoSwg extends EqItem {
         // How much chlorine is used at night compared with the same hour of daylight: 0.5, the usual figure for a well-kept pool. Tune can suggest another when the history
         // supports it, and says so when it cannot tell.
         if (typeof this.data.nightBurnRatio === 'undefined') this.data.nightBurnRatio = 0.5;
+        // How the calculation works out FC now (AutoSwgService belief): 'hedges' is today's projection; 'uncertainty' is not in this build and falls back to it.
+        if (typeof this.data.beliefMode === 'undefined') this.data.beliefMode = 'hedges';
+        // The SWG's real output as a share of its rating (1 = the rating, which is what every earlier version used). Used within 0.5 to 1.1.
+        if (typeof this.data.outputFactor === 'undefined') this.data.outputFactor = 1;
         // Adjust the burn rate for the water temperature when the burn clearly follows it (see AutoSwgService). Off: on the pool it was
         // tried on it did not improve the projection; the what-if sweep scores it for yours.
         if (typeof this.data.burnTempAdjust === 'undefined') this.data.burnTempAdjust = false;
@@ -2807,6 +2811,10 @@ export class AutoSwg extends EqItem {
     public get projectionWeight(): number { return this.data.projectionWeight; }
     public set projectionWeight(val: number) { this.setDataVal('projectionWeight', val); }
     public get fcAnomalyTolerancePpm(): number { return this.data.fcAnomalyTolerancePpm; }
+    public get beliefMode(): 'hedges' | 'uncertainty' { return this.data.beliefMode === 'uncertainty' ? 'uncertainty' : 'hedges'; }
+    public set beliefMode(val: 'hedges' | 'uncertainty') { this.setDataVal('beliefMode', val === 'uncertainty' ? 'uncertainty' : 'hedges'); }
+    public get outputFactor(): number { return typeof this.data.outputFactor === 'number' && isFinite(this.data.outputFactor) ? this.data.outputFactor : 1; }
+    public set outputFactor(val: number) { const n = typeof val === 'number' ? val : parseFloat(val as any); this.setDataVal('outputFactor', isFinite(n) ? Math.min(1.1, Math.max(0.5, Math.round(n * 1000) / 1000)) : 1); }
     public set fcAnomalyTolerancePpm(val: number) { this.setDataVal('fcAnomalyTolerancePpm', val); }
     public get creditChlorineAdditions(): boolean { return this.data.creditChlorineAdditions; }
     public set creditChlorineAdditions(val: boolean) { this.setDataVal('creditChlorineAdditions', val); }

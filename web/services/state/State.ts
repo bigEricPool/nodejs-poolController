@@ -494,7 +494,7 @@ function autoSwgSettingsKey(): string {
         cfg.controlMode, cfg.fcLow, cfg.fcHigh, cfg.bandBiasPerDay, cfg.bandBoostPeriods, cfg.bandPeakCap, cfg.bandIntegral, cfg.bandScaledBias, cfg.bandHighHoldDays, cfg.effectiveTargetFc, cfg.targetPeriodsAbove, cfg.targetPeriodsBelow, cfg.newTargetDateThresholdPpm,
         cfg.windowDays, cfg.gallons, cfg.swgLbsPerDay, cfg.timezone, cfg.daytimeLossSharePct, cfg.creditChlorineAdditions, cfg.fcAnomalyTolerancePpm, cfg.projectionWeight, cfg.projectionTaperStartDays, cfg.projectionTaperEndDays, cfg.overshootPpmPerDay, cfg.protectOvernightLow, cfg.nightBurnRatio, cfg.burnTempAdjust, cfg.stormResponseEnabled, cfg.stormMaxExtraPct, cfg.awayStatus, cfg.awayMaintMultiplier,
         cfg.shareCode, cfg.poolName, cfg.scheduleId, windowKeyTime(start), windowKeyTime(stop)
-    ].join('|');
+    ].concat(cfg.outputFactor !== 1 ? [`of=${cfg.outputFactor}`] : []).join('|');   // the output factor only when set, so the key is unchanged with the default
 }
 
 // Resolves to a skip message (and changes nothing) when a Refresh has no new FC reading to
@@ -683,6 +683,8 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
         troughAddPpm: result.troughAddPpm,
         shadow: result.shadow,
         control: result.control,
+        belief: result.belief,
+        generation: result.generation,
     };
     recordShadow(result.shadow);
     // Check Now still calculates and shows while super chlorinate is on; nothing is applied until it ends.
@@ -700,6 +702,13 @@ async function runAutoSwgRecommendation(mode: AutoSwgCheckMode, extraRationaleNo
 // apply. It reads no PoolMath page of its own and cannot fail either of them.
 // Everything the burn and the projected FC are worked out from: the settings, the run window and the sunrise and sunset. One place for the live check and
 // for the bench's copy of the calculation (swgAssistProjector), so the copy gets every input the live check does.
+// The belief mode and output factor, given only when they are not the defaults, so a check with the defaults has exactly the inputs it had before.
+function autoSwgBeliefParams(cfg: typeof sys.autoSwg): Partial<AutoSwgParams> {
+    const p: Partial<AutoSwgParams> = {};
+    if (cfg.beliefMode !== 'hedges') p.beliefMode = cfg.beliefMode;
+    if (cfg.outputFactor !== 1) p.outputFactor = cfg.outputFactor;
+    return p;
+}
 function autoSwgProjectionParams(cfg: typeof sys.autoSwg, win: { swgStartTime: string; swgStopTime: string } = resolveAutoSwgRunWindow(cfg), sunTimes: { sunrise?: string; sunset?: string } = autoSwgSunTimes(cfg.timezone)): AutoSwgParams {
     return {
         shareCode: cfg.shareCode,
@@ -726,6 +735,7 @@ function autoSwgProjectionParams(cfg: typeof sys.autoSwg, win: { swgStartTime: s
         troughFloor: cfg.protectOvernightLow,
         burnTempAdjust: cfg.burnTempAdjust,
         chlorCycle: autoSwgChlorCycle(cfg),
+        ...autoSwgBeliefParams(cfg),
     };
 }
 
@@ -1046,6 +1056,7 @@ function autoSwgReportParams(cfg: typeof sys.autoSwg): AutoSwgParams {
         troughFloor: cfg.protectOvernightLow,
         burnTempAdjust: cfg.burnTempAdjust,
         chlorCycle: autoSwgChlorCycle(cfg),
+        ...autoSwgBeliefParams(cfg),
     };
 }
 
