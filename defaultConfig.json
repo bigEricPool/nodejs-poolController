@@ -59,6 +59,7 @@
       },
       "keepCount": 5,
       "njsPC":  true,
+      "dataLogs": false,
       "servers": []
     }
   },

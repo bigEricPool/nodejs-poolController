@@ -49,6 +49,7 @@ import express = require('express');
 import extend = require("extend");
 import { setTimeout as setTimeoutSync } from 'timers';
 import { setTimeout } from 'timers/promises';
+import { addDataLogs, restoreDataLogs } from './BackupDataLogs';
 
 // This class serves data and pages for
 // external interfaces as well as an internal dashboard.
@@ -358,6 +359,16 @@ export class WebServer {
                 for (const f of files) zip.file(`njsPC/plugin-data/${POOL_ASSIST}/${f.name}`, f.text);
                 if (files.length) ret.options.pluginFiles = { [POOL_ASSIST]: files.map(f => f.name) };
             } catch (err) { ret.options.errors.push(`Pool Assist files: ${err.message}`); }
+            // Include data logs (off unless asked for): the log files in data/ that cannot be rebuilt (BackupDataLogs.ts), less what a plugin already put in
+            if (opts.dataLogs === true) {
+                try {
+                    const inPlugins: string[] = [].concat(...Object.keys(ret.options.pluginFiles || {}).map(k => ret.options.pluginFiles[k]));
+                    const dl = addDataLogs(zip, path.join(baseDir, 'data'), inPlugins);
+                    ret.options.dataLogFiles = dl.files;
+                    ret.options.dataLogBytes = dl.bytes;
+                    for (const e of dl.errors) ret.options.errors.push(`Data logs: ${e}`);
+                } catch (err) { ret.options.errors.push(`Data logs: ${err.message}`); }
+            }
         }
         if (typeof ret.options.servers !== 'undefined' && ret.options.servers.length > 0) {
             // Back up all our servers.
@@ -508,6 +519,14 @@ export class WebServer {
                         if (name !== POOL_ASSIST) continue;
                         (stats as any).plugins = Object.assign((stats as any).plugins || {}, { [name]: await poolAssistHost.restoreFiles(rest.pluginFiles[name]) });
                     } catch (err) { logger.error(`Restore of the ${name} files failed: ${err.message}`); }
+                }
+                // the data logs, only when the restore asks for them and the backup holds them: they replace the logs there now
+                if (opts.options.dataLogs === true && Array.isArray(rest.options.dataLogFiles) && rest.options.dataLogFiles.length) {
+                    try {
+                        const zip = await require('jszip').loadAsync(fs.readFileSync(opts.filePath));
+                        (stats as any).dataLogs = await restoreDataLogs(zip, path.join(process.cwd(), 'data'), rest.options.dataLogFiles);
+                        logger.info(`Restore: ${(stats as any).dataLogs.restored.length} data log file(s) written back${(stats as any).dataLogs.errors.length ? `, ${(stats as any).dataLogs.errors.length} not` : ''}.`);
+                    } catch (err) { logger.error(`Restore of the data logs failed: ${err.message}`); }
                 }
             }
             // Step 3: For each REM server we need to validate the restore
